@@ -17,6 +17,9 @@ function bookmark(over: Partial<Bookmark> & { id: string }): Bookmark {
     hasIcon: false,
     sortOrder: 1024,
     updatedAt: 1,
+    visitCount: 0,
+    lastVisitedAt: null,
+    pinned: false,
     ...over,
   }
 }

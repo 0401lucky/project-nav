@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useFilter } from '@/composables/useFilter'
+import { useDataStore } from '@/stores/data'
 import { useSettingsStore } from '@/stores/settings'
 
 const { query, result, activeBookmark, moveActive, clear } = useFilter()
+const data = useDataStore()
 const settings = useSettingsStore()
 
 const input = ref<HTMLInputElement | null>(null)
@@ -68,6 +70,7 @@ function submit(): void {
   // 那时打开「全量里的第一条」就成了打开一个跟搜索词无关的书签。
   const active = activeBookmark.value
   if (active !== null) {
+    data.recordVisit(active.id)
     openUrl(active.url)
     return
   }

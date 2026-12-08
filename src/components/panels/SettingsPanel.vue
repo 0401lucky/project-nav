@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import AuditSection from '@/components/panels/AuditSection.vue'
 import ImportSection from '@/components/panels/ImportSection.vue'
 import WallpaperPicker from '@/components/panels/WallpaperPicker.vue'
-import { api, describeError } from '@/api/client'
+import { UnauthorizedError, api, describeError } from '@/api/client'
 import { useToast } from '@/composables/useToast'
+import { useAuthStore } from '@/stores/auth'
 import { useDataStore } from '@/stores/data'
 import { useSettingsStore } from '@/stores/settings'
-import type { MissingIconReport, SearchEngine } from '@/types'
+import type { MissingIconFailure, MissingIconReport, SearchEngine } from '@/types'
 
 const emit = defineEmits<{ logout: []; imported: [] }>()
 
@@ -70,21 +72,79 @@ const bookmarklet = computed(() => {
 
 const missingIcons = computed(() => data.bookmarks.filter((item) => !item.hasIcon).length)
 const repairing = ref(false)
+const repairStopped = ref(false)
+const repairDone = ref(0)
+const repairTotal = ref(0)
+const repairSucceeded = ref(0)
+const repairFailedCount = ref(0)
 const repairReport = ref<MissingIconReport | null>(null)
 
-/** 同步等服务端逐条抓完，几十条大约一分钟 */
+let repairController: AbortController | null = null
+
+const repairPercent = computed(() =>
+  repairTotal.value === 0 ? 0 : Math.min(100, Math.round((repairDone.value / repairTotal.value) * 100)),
+)
+
+/** 流式补抓缺失图标：每条成功后即时刷新该书签图标，并支持随时停止 */
 async function repairIcons(): Promise<void> {
+  if (repairing.value) return
+  repairController?.abort()
+  const controller = new AbortController()
+  repairController = controller
+
   repairing.value = true
+  repairStopped.value = false
+  repairDone.value = 0
+  repairTotal.value = missingIcons.value
+  repairSucceeded.value = 0
+  repairFailedCount.value = 0
   repairReport.value = null
+
+  const collectedFailures: MissingIconFailure[] = []
+
   try {
-    repairReport.value = await api.refetchMissingIcons()
-    await data.reloadBookmarks()
+    await api.refetchMissingIconsStream((ev) => {
+      if (ev.type === 'progress') {
+        repairDone.value = ev.done
+        repairTotal.value = ev.total
+        repairSucceeded.value = ev.succeeded
+        repairFailedCount.value = ev.failedCount
+        if (ev.bookmark !== undefined) data.replaceBookmark(ev.bookmark)
+        if (ev.failure !== undefined) collectedFailures.push(ev.failure)
+        return
+      }
+      repairDone.value = ev.report.total
+      repairTotal.value = ev.report.total
+      repairSucceeded.value = ev.report.succeeded
+      repairFailedCount.value = ev.report.failed.length
+      repairReport.value = ev.report
+    }, controller.signal)
+
+    if (controller.signal.aborted && repairReport.value === null) {
+      repairReport.value = {
+        total: repairTotal.value,
+        succeeded: repairSucceeded.value,
+        failed: collectedFailures,
+      }
+    }
   } catch (error) {
+    if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
     toast.error(describeError(error))
   } finally {
+    if (repairController === controller) repairController = null
     repairing.value = false
   }
 }
+
+function stopRepairIcons(): void {
+  if (!repairing.value || repairController === null) return
+  repairStopped.value = true
+  repairController.abort()
+}
+
+onBeforeUnmount(() => {
+  repairController?.abort()
+})
 </script>
 
 <template>
@@ -171,12 +231,37 @@ async function repairIcons(): Promise<void> {
         <p class="field__hint">
           {{ missingIcons === 0 ? '所有书签都有图标' : `有 ${missingIcons} 个书签还没有图标，可以让服务器再抓一次` }}
         </p>
-        <button class="btn" type="button" :disabled="repairing || missingIcons === 0" @click="repairIcons">
-          {{ repairing ? '正在补抓…' : '补抓缺失图标' }}
+        <button
+          v-if="!repairing"
+          class="btn"
+          type="button"
+          :disabled="missingIcons === 0"
+          @click="repairIcons"
+        >
+          补抓缺失图标
         </button>
+        <button v-else class="btn btn--danger" type="button" @click="stopRepairIcons">停止补抓</button>
+      </div>
+      <div v-if="repairing" class="repair__progress" role="status" aria-live="polite">
+        <div
+          class="progress"
+          role="progressbar"
+          :aria-valuenow="repairDone"
+          :aria-valuemin="0"
+          :aria-valuemax="repairTotal"
+          aria-label="补抓图标进度"
+        >
+          <div class="progress__bar" :style="{ width: `${repairPercent}%` }" />
+        </div>
+        <p class="field__hint">
+          已完成 {{ repairDone }} / {{ repairTotal }} · 成功 {{ repairSucceeded }} · 失败 {{ repairFailedCount }}
+        </p>
       </div>
       <div v-if="repairReport" class="repair__report" role="status">
-        <p>补抓 {{ repairReport.total }} 个：成功 {{ repairReport.succeeded }}，失败 {{ repairReport.failed.length }}</p>
+        <p>
+          {{ repairStopped ? '已停止补抓' : `补抓 ${repairReport.total} 个` }}：成功
+          {{ repairReport.succeeded }}，失败 {{ repairReport.failed.length }}
+        </p>
         <ul v-if="repairReport.failed.length > 0" class="repair__list">
           <li v-for="item in repairReport.failed" :key="item.id">
             <span class="repair__name">{{ item.title }}</span>
@@ -190,7 +275,12 @@ async function repairIcons(): Promise<void> {
     </section>
 
     <section class="section">
-      <h3 class="section__title">导入</h3>
+      <h3 class="section__title">书签体检</h3>
+      <AuditSection />
+    </section>
+
+    <section class="section">
+      <h3 class="section__title">导入与导出</h3>
       <ImportSection @imported="emit('imported')" />
     </section>
 
@@ -310,6 +400,25 @@ async function repairIcons(): Promise<void> {
 
 .repair .btn {
   flex: 0 0 auto;
+}
+
+.repair__progress {
+  display: grid;
+  gap: 6px;
+}
+
+.progress {
+  height: 6px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.1);
+  border-radius: var(--r-pill);
+}
+
+.progress__bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--r-pill);
+  transition: width var(--dur) var(--ease);
 }
 
 .repair__report {

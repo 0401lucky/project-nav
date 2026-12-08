@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FrequentStrip from '@/components/home/FrequentStrip.vue'
 import GroupPanel from '@/components/home/GroupPanel.vue'
 import { useFilter } from '@/composables/useFilter'
 import { useHomeContext } from '@/composables/homeContext'
@@ -23,28 +24,32 @@ const { drag, actions } = useHomeContext()
   </div>
 
   <!-- 多列错落：按「先排满第一列再排下一列」的顺序，拖拽只看 DOM 顺序，不受影响 -->
-  <div v-else class="panels">
-    <div
-      v-for="(entry, index) in visibleByGroup"
-      :key="entry.group.id"
-      class="panels__cell"
-      :class="{ 'is-drop-before': drag.isGroupDropBefore(index) }"
-      @dragover.prevent="drag.overGroup($event, index)"
-      @drop.prevent="drag.dropGroup()"
-    >
-      <GroupPanel :entry="entry" :group-index="index" />
-    </div>
+  <template v-else>
+    <FrequentStrip />
 
-    <!-- 次要入口，放在列表末尾；不接拖放事件，分组拖到这里不算落点 -->
-    <div class="panels__cell">
-      <button class="add-group" type="button" @click="actions.addGroup()">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-        </svg>
-        新建分组
-      </button>
+    <div class="panels">
+      <div
+        v-for="(entry, index) in visibleByGroup"
+        :key="entry.group.id"
+        class="panels__cell"
+        :class="{ 'is-drop-before': drag.isGroupDropBefore(index) }"
+        @dragover.prevent="drag.overGroup($event, index)"
+        @drop.prevent="drag.dropGroup()"
+      >
+        <GroupPanel :entry="entry" :group-index="index" />
+      </div>
+
+      <!-- 次要入口，放在列表末尾；不接拖放事件，分组拖到这里不算落点 -->
+      <div class="panels__cell">
+        <button class="add-group" type="button" @click="actions.addGroup()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+          </svg>
+          新建分组
+        </button>
+      </div>
     </div>
-  </div>
+  </template>
 </template>
 
 <style scoped>

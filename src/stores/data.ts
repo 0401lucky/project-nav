@@ -256,6 +256,7 @@ export const useDataStore = defineStore('data', () => {
       url: patch.url ?? current.url,
       description: patch.description === undefined ? current.description : patch.description,
       groupId: patch.groupId ?? current.groupId,
+      pinned: patch.pinned ?? current.pinned,
       updatedAt: Date.now(),
     }
     bookmarks.value = placeUpdated(bookmarks.value, optimistic)
@@ -268,6 +269,20 @@ export const useDataStore = defineStore('data', () => {
       handleFailure(error, snap)
       return false
     }
+  }
+
+  /**
+   * 立即本地递增访问计数并异步上报：
+   * 保留数组原位且不改 updatedAt（避免图标缓存键失效），上报失败静默忽略。
+   */
+  function recordVisit(id: string): void {
+    const now = Date.now()
+    bookmarks.value = bookmarks.value.map((item) =>
+      item.id === id
+        ? { ...item, visitCount: item.visitCount + 1, lastVisitedAt: now }
+        : item,
+    )
+    api.recordVisit(id)
   }
 
   /**
@@ -372,6 +387,61 @@ export const useDataStore = defineStore('data', () => {
     }
   }
 
+  /** 批量移入目标分组末尾；先冲刷待删项避免与延迟撤销队列冲突 */
+  async function batchMoveBookmarks(ids: string[], targetGroupId: string): Promise<boolean> {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) return false
+    await flushPendingDeletes()
+    const snap = snapshot()
+
+    const idSet = new Set(uniqueIds)
+    const movedIds = new Set<string>()
+    const now = Date.now()
+    let next = bookmarks.value
+    for (const bookmark of bookmarks.value) {
+      if (!idSet.has(bookmark.id) || bookmark.groupId === targetGroupId) continue
+      movedIds.add(bookmark.id)
+      next = moveToGroupEnd(next, { ...bookmark, groupId: targetGroupId, updatedAt: now })
+    }
+    bookmarks.value = next
+
+    try {
+      const updated = await api.batchMoveBookmarks(uniqueIds, targetGroupId)
+      const updatedById = new Map(updated.map((item) => [item.id, item]))
+      // 以服务端返回的 sortOrder 相对次序重新对齐移入项，避免刷新前后顺序跳变
+      let synced = bookmarks.value
+        .filter((item) => !movedIds.has(item.id))
+        .map((item) => updatedById.get(item.id) ?? item)
+      for (const item of updated) {
+        if (movedIds.has(item.id)) synced = moveToGroupEnd(synced, item)
+      }
+      bookmarks.value = synced
+      return true
+    } catch (error) {
+      handleFailure(error, snap)
+      return false
+    }
+  }
+
+  /** 批量删除不走 5 秒延迟撤销，直接冲刷待删队列后乐观提交并支持失败完整回滚 */
+  async function batchDeleteBookmarks(ids: string[]): Promise<boolean> {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) return false
+    await flushPendingDeletes()
+    const snap = snapshot()
+
+    const idSet = new Set(uniqueIds)
+    bookmarks.value = bookmarks.value.filter((item) => !idSet.has(item.id))
+
+    try {
+      await api.batchDeleteBookmarks(uniqueIds)
+      return true
+    } catch (error) {
+      handleFailure(error, snap)
+      return false
+    }
+  }
+
   return {
     groups,
     bookmarks,
@@ -390,10 +460,13 @@ export const useDataStore = defineStore('data', () => {
     replaceBookmark,
     reloadBookmarks,
     updateBookmark,
+    recordVisit,
     removeBookmark,
     undoRemove,
     flushPendingDeletes,
     applyBookmarkOrder,
+    batchMoveBookmarks,
+    batchDeleteBookmarks,
     groupIdsInOrder,
   }
 })

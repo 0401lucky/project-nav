@@ -42,7 +42,8 @@ HTTP 接口（`/api/bookmarks` 下）：
 | `POST /:id/icon/refetch` | 同步 | `IconRefreshResponse` |
 | `POST /:id/icon/public` | 同步 | `IconRefreshResponse` |
 | `PUT /:id/icon`（multipart，字段 `file`） | 同步 | `IconRefreshResponse` |
-| `POST /icons/refetch-missing` | 同步，约 1 分钟 | `MissingIconReport` |
+| `POST /icons/refetch-missing` | 同步（向后兼容） | `MissingIconReport` |
+| `POST /icons/refetch-missing/stream` | NDJSON 流式（支持取消） | 逐行 `MissingIconProgressEvent`（`progress` / `done`），响应头含 `Cache-Control: no-cache`、`X-Accel-Buffering: no` |
 
 ## 3. 契约
 

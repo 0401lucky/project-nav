@@ -6,8 +6,21 @@ export function parseCollapsedGroups(raw: string | null): string[] {
     if (!Array.isArray(parsed) || !parsed.every((id): id is string => typeof id === 'string')) {
       return []
     }
-    return [...new Set(parsed.filter((id) => id !== ''))]
+    return normalizeCollapsedGroupIds(parsed)
   } catch {
     return []
   }
+}
+
+/** 过滤空字符串并去重，供批量收起与本地存储解析复用 */
+export function normalizeCollapsedGroupIds(groupIds: readonly string[]): string[] {
+  return [...new Set(groupIds.filter((id) => id !== ''))]
+}
+
+/** 仅当存在分组且所有现有分组都处于收起集合中时，视作「全部已收起」 */
+export function areAllGroupsCollapsed(
+  collapsed: ReadonlySet<string>,
+  groupIds: readonly string[],
+): boolean {
+  return groupIds.length > 0 && groupIds.every((id) => collapsed.has(id))
 }

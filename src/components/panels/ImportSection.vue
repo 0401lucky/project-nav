@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { api, describeError } from '@/api/client'
+import { UnauthorizedError, api, describeError } from '@/api/client'
 import { useToast } from '@/composables/useToast'
+import { useAuthStore } from '@/stores/auth'
 import type { ImportResult } from '@/types'
 
 const emit = defineEmits<{ imported: [] }>()
@@ -11,6 +12,11 @@ const busy = ref(false)
 
 const htmlInput = ref<HTMLInputElement | null>(null)
 const jsonInput = ref<HTMLInputElement | null>(null)
+
+function handleError(error: unknown): void {
+  if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
+  toast.error(describeError(error))
+}
 
 function report(result: ImportResult): void {
   if (result.bookmarks === 0) {
@@ -26,7 +32,19 @@ async function run(task: () => Promise<ImportResult>): Promise<void> {
     report(await task())
     emit('imported')
   } catch (error) {
-    toast.error(describeError(error))
+    handleError(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function runExport(format: 'html' | 'json'): Promise<void> {
+  busy.value = true
+  try {
+    await api.downloadExport(format)
+    toast.show(format === 'html' ? '已导出书签 HTML' : '已导出 JSON 备份')
+  } catch (error) {
+    handleError(error)
   } finally {
     busy.value = false
   }
@@ -84,6 +102,22 @@ async function onJson(event: Event): Promise<void> {
       <button class="btn" type="button" :disabled="busy" @click="pick(jsonInput)">选择文件</button>
     </div>
 
+    <div class="import__row">
+      <div class="import__text">
+        <p class="import__title">导出浏览器书签 HTML</p>
+        <p class="field__hint">标准 Netscape 格式，可导入 Chrome / Edge / Firefox 或本站</p>
+      </div>
+      <button class="btn" type="button" :disabled="busy" @click="runExport('html')">导出 HTML</button>
+    </div>
+
+    <div class="import__row">
+      <div class="import__text">
+        <p class="import__title">导出完整 JSON 备份</p>
+        <p class="field__hint">含分组、书签与界面设置，不含令牌与登录凭据</p>
+      </div>
+      <button class="btn" type="button" :disabled="busy" @click="runExport('json')">导出 JSON</button>
+    </div>
+
     <input
       ref="htmlInput"
       class="import__input"
@@ -128,6 +162,10 @@ async function onJson(event: Event): Promise<void> {
 
 .import__row .field__hint {
   margin-top: 2px;
+}
+
+.import__row .btn {
+  flex: 0 0 auto;
 }
 
 /* 文件选择靠按钮触发，原生控件藏起来 */

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { UnauthorizedError, api } from '@/api/client'
+import BatchActionBar from '@/components/home/BatchActionBar.vue'
 import BookmarkGrid from '@/components/home/BookmarkGrid.vue'
 import SearchBox from '@/components/home/SearchBox.vue'
+import ShowcasePill from '@/components/home/ShowcasePill.vue'
 import TopBar from '@/components/home/TopBar.vue'
+import VerticalRail from '@/components/home/VerticalRail.vue'
 import Wallpaper from '@/components/home/Wallpaper.vue'
 import LoginScreen from '@/components/login/LoginScreen.vue'
 import BookmarkForm from '@/components/panels/BookmarkForm.vue'
@@ -13,20 +16,27 @@ import SlidePanel from '@/components/panels/SlidePanel.vue'
 import Toast from '@/components/ui/Toast.vue'
 import { useFilter } from '@/composables/useFilter'
 import { useDrag } from '@/composables/useDrag'
+import { useGroupCollapse } from '@/composables/useGroupCollapse'
 import { useHotkeys } from '@/composables/useHotkeys'
 import { provideHomeContext } from '@/composables/homeContext'
 import type { CardActions } from '@/composables/homeContext'
+import { groupWallpaperThemes, stepWallpaperTheme } from '@/composables/showcase'
+import { useSelection } from '@/composables/useSelection'
+import { useShowcase } from '@/composables/useShowcase'
 import { useToast } from '@/composables/useToast'
 import { useAuthStore } from '@/stores/auth'
 import { useDataStore } from '@/stores/data'
 import { useSettingsStore } from '@/stores/settings'
-import type { Bookmark, Group } from '@/types'
+import type { Bookmark, Group, WallpaperOrientation } from '@/types'
 
 const auth = useAuthStore()
 const data = useDataStore()
 const settings = useSettingsStore()
 const toast = useToast()
 const drag = useDrag()
+const collapse = useGroupCollapse()
+const selection = useSelection()
+const { showcase, toggleShowcase, enterShowcase, exitShowcase } = useShowcase()
 const { query: searchQuery, clear: clearSearch } = useFilter()
 
 const searchBox = ref<InstanceType<typeof SearchBox> | null>(null)
@@ -95,28 +105,115 @@ async function moveBookmark(bookmark: Bookmark, groupId: string): Promise<void> 
 
 provideHomeContext({ drag, actions })
 
+// ---------------- 赏图态与壁纸主题轮换 ----------------
+
+const orientationQuery = window.matchMedia('(orientation: portrait)')
+const portraitNow = ref(orientationQuery.matches)
+
+function syncOrientation(event: MediaQueryList | MediaQueryListEvent): void {
+  portraitNow.value = event.matches
+}
+
+const preferredOrientation = computed<WallpaperOrientation>(() =>
+  portraitNow.value ? 'portrait' : 'landscape',
+)
+
+const wallpaperThemes = computed(() =>
+  groupWallpaperThemes(settings.wallpapers, preferredOrientation.value),
+)
+
+const canSwitchWallpaper = computed(() => wallpaperThemes.value.length > 1)
+
+async function stepWallpaper(delta: 1 | -1): Promise<void> {
+  const current = settings.currentWallpaper
+  const target = stepWallpaperTheme(
+    wallpaperThemes.value,
+    current?.id ?? null,
+    current?.pairId ?? null,
+    delta,
+  )
+  if (target === null) return
+  await settings.selectWallpaper(target.id)
+}
+
+async function focusSearch(): Promise<void> {
+  if (!auth.loggedIn || panel.value !== null) return
+  if (showcase.value) {
+    exitShowcase()
+    await nextTick()
+  }
+  searchBox.value?.focus()
+}
+
+/** 桌面端点击左轨分组图标：切回展开态、清空可能遮挡目标的搜索过滤、展开被折叠组并滚动到位 */
+async function jumpToGroup(groupId: string): Promise<void> {
+  if (showcase.value) exitShowcase()
+  if (searchQuery.value.trim() !== '') clearSearch()
+  collapse.expand(groupId)
+  await nextTick()
+  const target = Array.from(document.querySelectorAll<HTMLElement>('[data-group-id]')).find(
+    (el) => el.dataset.groupId === groupId,
+  )
+  const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? 'auto'
+    : 'smooth'
+  target?.scrollIntoView({ behavior, block: 'start' })
+}
+
+/** 双击桌面右侧壁纸空白区切换赏图态；严格判 target === currentTarget，不误伤子控件 */
+function onAppDblClick(event: MouseEvent): void {
+  if (!auth.loggedIn || panel.value !== null) return
+  if (event.target !== event.currentTarget) return
+  if (window.matchMedia('(max-width: 640px)').matches) return
+  toggleShowcase()
+}
+
 // ---------------- 快捷键 ----------------
 
 useHotkeys({
-  focusSearch: () => searchBox.value?.focus(),
+  focusSearch: () => void focusSearch(),
   escape: () => {
-    // 面板优先：开着面板时 Esc 先关面板，再谈清空搜索
+    // 优先级：先关闭滑出面板，其次退出批量整理模式，最后清空搜索
     if (panel.value !== null) {
       closePanel()
       return
     }
+    if (selection.organizing.value) {
+      selection.exit()
+      return
+    }
     if (searchQuery.value !== '') clearSearch()
   },
+  toggleShowcase: () => toggleShowcase(),
+  nextWallpaper: () => void stepWallpaper(1),
+  addBookmark: () => addBookmarkTo(),
+  canRunSingleKey: () => auth.loggedIn && panel.value === null && !selection.organizing.value,
 })
 
 /**
- * 过滤状态下禁用拖拽：重排接口要求带上该分组的全部书签 id，
- * 过滤后只剩子集，提交上去会被服务端判为「缺项」直接 400。
+ * 过滤状态或批量整理状态下禁用拖拽：
+ * 过滤后只剩子集，提交排序会被服务端判为「缺项」直接 400；
+ * 批量整理态点选书签时也不应误触发拖拽。
  */
 watch(
-  () => searchQuery.value.trim() !== '',
-  (filtering) => {
-    drag.enabled.value = !filtering
+  () => searchQuery.value.trim() !== '' || selection.organizing.value,
+  (disabled) => {
+    drag.enabled.value = !disabled
+  },
+  { immediate: true },
+)
+
+// 进入赏图态时自动退出整理模式，避免底部批量栏与赏图胶囊重叠
+watch(showcase, (inShowcase) => {
+  if (inShowcase && selection.organizing.value) selection.exit()
+})
+
+// 书签数据变化（删除、刷新等）时自动剔除已不存在的选中 id
+watch(
+  () => data.bookmarks,
+  (list) => {
+    if (selection.count.value === 0) return
+    selection.prune(new Set(list.map((item) => item.id)))
   },
 )
 
@@ -162,6 +259,7 @@ async function reload(): Promise<void> {
 
 async function logout(): Promise<void> {
   closePanel()
+  selection.exit()
   // 必须在会话失效之前提交，退出后删除请求会被 401 拒掉
   await data.flushPendingDeletes()
   await auth.logout()
@@ -177,7 +275,11 @@ async function logout(): Promise<void> {
 watch(
   () => auth.loggedIn,
   async (loggedIn) => {
-    if (loggedIn && !data.loaded) await bootstrap()
+    if (!loggedIn) {
+      selection.exit()
+      return
+    }
+    if (!data.loaded) await bootstrap()
   },
 )
 
@@ -210,10 +312,15 @@ function openPrefilledAdd(): void {
 }
 
 onMounted(async () => {
+  orientationQuery.addEventListener('change', syncOrientation)
   await bootstrap()
   // 未登录时要给登录屏一个背景，用公开的静态 manifest 兜底
   await settings.loadPublicManifest()
   booting.value = false
+})
+
+onBeforeUnmount(() => {
+  orientationQuery.removeEventListener('change', syncOrientation)
 })
 
 /** 强调色写到根节点，全站取色都从这里来 */
@@ -231,31 +338,57 @@ const rootStyle = computed(() => ({ '--accent': settings.accent }))
   -->
   <Wallpaper />
 
-  <div class="app" :style="rootStyle">
+  <div class="app" :style="rootStyle" @dblclick="onAppDblClick">
     <template v-if="!booting">
       <p v-if="bootError" class="app__error">{{ bootError }}</p>
 
       <LoginScreen v-else-if="!auth.loggedIn" />
 
-      <div v-else class="launcher">
-        <!--
-          启动器：顶栏、搜索框、分组列表都装进左侧这一块毛玻璃，右侧留给壁纸人物。
-          全页常驻元素只有它一层 backdrop-filter。
-          SlidePanel、Toast 必须留在它外面：带 backdrop-filter 的祖先会成为 fixed 后代的包含块，
-          放进来就会被限制在面板范围内，还会被 overflow: hidden 裁掉。
-        -->
-        <TopBar @add="addBookmarkTo()" @settings="panel = 'settings'" />
+      <template v-else>
+        <div v-if="!showcase" class="launcher" :class="{ 'is-organizing': selection.organizing.value }">
+          <!--
+            启动器：顶栏、搜索框、分组列表都装进左侧这一块毛玻璃，右侧留给壁纸人物。
+            全页常驻大面积元素只有它或 VerticalRail 一层 backdrop-filter。
+            SlidePanel、Toast、ShowcasePill、BatchActionBar 必须留在它外面：带 backdrop-filter
+            的祖先会成为 fixed 后代的包含块，放进来就会被限制在面板范围内，还会被 overflow: hidden 裁掉。
+          -->
+          <TopBar
+            @add="addBookmarkTo()"
+            @settings="panel = 'settings'"
+            @collapse="enterShowcase()"
+          />
 
-        <!-- 搜索框放在不滚动的区域，滚动网格时它一直在 -->
-        <div class="app__search">
-          <SearchBox ref="searchBox" />
+          <!-- 搜索框放在不滚动的区域，滚动网格时它一直在 -->
+          <div class="app__search">
+            <SearchBox ref="searchBox" />
+          </div>
+
+          <main class="app__main">
+            <!-- 数据没到之前不渲染网格，避免空状态一闪而过 -->
+            <BookmarkGrid v-if="data.loaded" />
+          </main>
         </div>
 
-        <main class="app__main">
-          <!-- 数据没到之前不渲染网格，避免空状态一闪而过 -->
-          <BookmarkGrid v-if="data.loaded" />
-        </main>
-      </div>
+        <VerticalRail
+          v-else
+          @expand="exitShowcase()"
+          @search="void focusSearch()"
+          @select-group="void jumpToGroup($event)"
+          @settings="panel = 'settings'"
+        />
+
+        <!-- 整理模式下隐藏赏图胶囊，避免与底部批量操作条视觉争抢或重叠 -->
+        <ShowcasePill
+          v-if="!selection.organizing.value"
+          :showcase="showcase"
+          :can-switch-wallpaper="canSwitchWallpaper"
+          @prev-wallpaper="void stepWallpaper(-1)"
+          @next-wallpaper="void stepWallpaper(1)"
+          @toggle-showcase="toggleShowcase()"
+        />
+
+        <BatchActionBar v-if="!showcase" />
+      </template>
     </template>
 
     <SlidePanel :open="panel !== null" :title="panelTitle" @close="closePanel">
@@ -324,6 +457,11 @@ const rootStyle = computed(() => ({ '--accent': settings.accent }))
   padding: 14px 16px 20px;
 }
 
+/* 批量整理模式下给底部留足滚动空间，避免最底行书签被固定操作条遮挡 */
+.launcher.is-organizing .app__main {
+  padding-bottom: 96px;
+}
+
 .app__error {
   display: grid;
   place-content: center;
@@ -340,6 +478,11 @@ const rootStyle = computed(() => ({ '--accent': settings.accent }))
     border: none;
     border-radius: 0;
     box-shadow: none;
+  }
+
+  /* 移动端批量操作条会折行增高，底部留足滚动空间避免遮挡最底行书签 */
+  .launcher.is-organizing .app__main {
+    padding-bottom: calc(148px + env(safe-area-inset-bottom));
   }
 }
 </style>

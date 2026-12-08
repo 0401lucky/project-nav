@@ -22,6 +22,12 @@ export interface Bookmark {
    * 前端用 /icons/{id}.webp?v={updatedAt} 作缓存键，图标换了就能立刻感知。
    */
   updatedAt: number
+  /** 累计访问次数 */
+  visitCount: number
+  /** 最近访问时间（Unix ms），未访问过为 null */
+  lastVisitedAt: number | null
+  /** 是否手动置顶到首页常用区 */
+  pinned: boolean
 }
 
 export type WallpaperOrientation = 'landscape' | 'portrait'
@@ -97,3 +103,67 @@ export interface MissingIconReport {
   succeeded: number
   failed: MissingIconFailure[]
 }
+
+export interface BatchMoveRequest {
+  ids: string[]
+  groupId: string
+}
+
+export interface BatchDeleteResult {
+  deleted: number
+}
+
+export interface DuplicateBookmarkItem {
+  id: string
+  groupId: string
+  groupName: string
+  title: string
+  url: string
+  hasIcon: boolean
+  pinned: boolean
+}
+
+export interface DuplicateGroup {
+  normalizedUrl: string
+  items: DuplicateBookmarkItem[]
+}
+
+export interface DuplicateAuditResponse {
+  groups: DuplicateGroup[]
+}
+
+export type LinkAuditStatus = 'ok' | 'warn' | 'broken'
+
+export interface LinkAuditItem {
+  id: string
+  groupName: string
+  title: string
+  url: string
+  status: LinkAuditStatus
+  reason: string
+  httpStatus?: number
+}
+
+export interface LinkAuditSummary {
+  total: number
+  ok: number
+  warn: number
+  broken: number
+  aborted: boolean
+}
+
+export type LinkAuditEvent =
+  | { type: 'progress'; done: number; total: number; result: LinkAuditItem }
+  | { type: 'done'; summary: LinkAuditSummary }
+
+export type MissingIconProgressEvent =
+  | {
+      type: 'progress'
+      done: number
+      total: number
+      succeeded: number
+      failedCount: number
+      bookmark?: Bookmark
+      failure?: MissingIconFailure
+    }
+  | { type: 'done'; report: MissingIconReport }

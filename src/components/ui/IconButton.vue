@@ -29,12 +29,17 @@ defineProps<{
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 
-.icon-button:hover {
+.icon-button:hover:not(:disabled) {
   background: rgb(255 255 255 / 0.12);
   color: var(--text);
 }
 
-.icon-button.is-danger:hover {
+.icon-button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.icon-button.is-danger:hover:not(:disabled) {
   background: rgb(220 80 80 / 0.22);
   color: rgb(255 190 190);
 }

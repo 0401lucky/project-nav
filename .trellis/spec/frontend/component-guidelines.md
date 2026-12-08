@@ -166,7 +166,8 @@ const { drag, actions } = useHomeContext()
 | 层 | 元素 | 值 |
 | --- | --- | --- |
 | 壁纸 | `.wallpaper`（fixed, inset 0） | `0`，在 `.app` **之外** |
-| 内容 | `.app` | `1` |
+| 内容 | `.app`（含互斥渲染的 `.launcher` / `.rail`） | `1` |
+| 悬浮胶囊与批量条 | `.showcase-pill`、`.batch-bar`（位于 `.launcher` **之外**） | `15` |
 | 滑出面板 | `.sheet-root` | `30` |
 | 提示 | `.toasts` | `40` |
 | 卡片菜单 | `.card-menu`（Teleport 到 body） | `60` |

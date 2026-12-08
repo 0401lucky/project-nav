@@ -331,17 +331,22 @@ test.describe('搜索', () => {
     await input.press('ArrowDown')
     await expect(hint).toContainText(`回车打开「${titles[2]}」`)
 
-    // 要拿到书签的真实地址，才能断言打开的是第三条
+    // 改搜索词后回到第一项
+    await input.fill(`${term} `)
+    await expect(hint).toContainText(`回车打开「${titles[0]}」`)
+
+    // 回到第三条并回车打开，拿到书签的真实地址以断言打开的是第三条
+    await input.fill(term)
+    await input.press('ArrowDown')
+    await input.press('ArrowDown')
+    await expect(hint).toContainText(`回车打开「${titles[2]}」`)
+
     const boot = await apiJson<{ bookmarks: { title: string; url: string }[] }>(page, '/api/bootstrap')
     const third = boot.bookmarks.find((item) => item.title === titles[2])
     expect(third).toBeDefined()
 
     await input.press('Enter')
     expect(await openedUrls(page)).toEqual([third!.url])
-
-    // 改搜索词后回到第一项
-    await input.fill(`${term} `)
-    await expect(hint).toContainText(`回车打开「${titles[0]}」`)
   })
 
   test('Shift+回车、「用 {搜索引擎} 搜」按钮：有匹配也用搜索引擎', async ({ page }) => {

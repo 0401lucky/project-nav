@@ -3,12 +3,16 @@
 
 import type {
   ApiError as ApiErrorBody,
+  BatchDeleteResult,
   Bookmark,
   BootstrapResponse,
+  DuplicateAuditResponse,
   Group,
   IconRefreshResponse,
   ImportResult,
+  LinkAuditEvent,
   MetaResponse,
+  MissingIconProgressEvent,
   MissingIconReport,
   Settings,
   Wallpaper,
@@ -82,6 +86,138 @@ async function readErrorBody(response: Response): Promise<ApiErrorBody | null> {
   }
 }
 
+async function ensureOk(response: Response, options: RequestOptions = {}): Promise<void> {
+  if (response.status === 401 && options.sessionExpiryOn401 !== false) {
+    throw new UnauthorizedError()
+  }
+  if (!response.ok) {
+    const payload = await readErrorBody(response)
+    throw new ApiError(
+      response.status,
+      payload?.error ?? `请求失败（${response.status}）`,
+      payload?.detail,
+    )
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+/**
+ * 读取服务端推送的 NDJSON 流，统一走 401/ApiError 校验；
+ * 收到外部 AbortSignal 中止时静默结束，不把主动停止当成异常。
+ */
+async function streamNdjson<T>(
+  path: string,
+  onEvent: (event: T) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(path, { method: 'POST', signal })
+  } catch (error) {
+    if (signal?.aborted || isAbortError(error)) return
+    throw error
+  }
+
+  try {
+    await ensureOk(response)
+  } catch (error) {
+    if (signal?.aborted || isAbortError(error)) return
+    throw error
+  }
+
+  if (response.body === null) {
+    try {
+      const text = await response.text()
+      for (const line of text.split('\n')) {
+        if (signal?.aborted) return
+        const trimmed = line.trim()
+        if (trimmed !== '') onEvent(JSON.parse(trimmed) as T)
+      }
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) return
+      throw error
+    }
+    return
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let streamEnded = false
+
+  const flushLines = (chunk: string) => {
+    buffer += chunk
+    let newlineIndex = buffer.indexOf('\n')
+    while (newlineIndex !== -1 && !signal?.aborted) {
+      const line = buffer.slice(0, newlineIndex).trim()
+      buffer = buffer.slice(newlineIndex + 1)
+      if (line !== '') onEvent(JSON.parse(line) as T)
+      newlineIndex = buffer.indexOf('\n')
+    }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        streamEnded = true
+        break
+      }
+      flushLines(decoder.decode(value, { stream: true }))
+      if (signal?.aborted) break
+    }
+    if (!signal?.aborted) {
+      flushLines(decoder.decode())
+      const tail = buffer.trim()
+      if (tail !== '') onEvent(JSON.parse(tail) as T)
+    }
+  } catch (error) {
+    if (signal?.aborted || isAbortError(error)) return
+    throw error
+  } finally {
+    if (!streamEnded) {
+      void reader.cancel().catch(() => {})
+    }
+  }
+}
+
+function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (header === null) return fallback
+  const quoted = /filename="([^"]+)"/i.exec(header)
+  if (quoted?.[1]) return quoted[1]
+  const plain = /filename=([^;\s]+)/i.exec(header)
+  return plain?.[1] ?? fallback
+}
+
+/**
+ * 先通过 fetch 校验 401/ok 再触发 Blob 下载，防止会话过期时把 401 JSON 误存成导出文件。
+ */
+async function downloadExport(format: 'html' | 'json'): Promise<void> {
+  const response = await fetch(`/api/export/${format}`, { method: 'GET' })
+  await ensureOk(response)
+
+  const stamp = new Date().toISOString().slice(0, 10)
+  const fallback =
+    format === 'html' ? `bookmarks-${stamp}.html` : `bookmarks-backup-${stamp}.json`
+  const filename = filenameFromDisposition(response.headers.get('content-disposition'), fallback)
+
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = filename
+  document.body.appendChild(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+  }
+}
+
 /** 把任意异常翻成给用户看的一句话。两个 store 共用，避免各写一份措辞不同的版本。 */
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) return error.detail ?? error.message
@@ -97,7 +233,7 @@ export interface BookmarkInput {
   iconUrl?: string | null
 }
 
-export type BookmarkPatch = Partial<BookmarkInput>
+export type BookmarkPatch = Partial<BookmarkInput> & { pinned?: boolean }
 
 export interface GroupInput {
   name: string
@@ -129,6 +265,16 @@ export const api = {
   deleteBookmark: (id: string) =>
     request<void>('DELETE', `/api/bookmarks/${encodeURIComponent(id)}`),
   getBookmark: (id: string) => request<Bookmark>('GET', `/api/bookmarks/${encodeURIComponent(id)}`),
+  /**
+   * 轻量异步访问上报：使用 keepalive 保证跳转/新标签打开时尽量送达；
+   * 失败静默忽略，绝不阻塞浏览也不弹错打扰用户。
+   */
+  recordVisit: (id: string): void => {
+    void fetch(`/api/bookmarks/${encodeURIComponent(id)}/visit`, {
+      method: 'POST',
+      keepalive: true,
+    }).catch(() => {})
+  },
   refetchIcon: (id: string) =>
     request<IconRefreshResponse>('POST', `/api/bookmarks/${encodeURIComponent(id)}/icon/refetch`),
   /** 会把网址发给第三方图标服务，只能由用户点击触发 */
@@ -140,8 +286,16 @@ export const api = {
     return request<IconRefreshResponse>('PUT', `/api/bookmarks/${encodeURIComponent(id)}/icon`, form)
   },
   refetchMissingIcons: () => request<MissingIconReport>('POST', '/api/bookmarks/icons/refetch-missing'),
+  refetchMissingIconsStream: (
+    onEvent: (event: MissingIconProgressEvent) => void,
+    signal?: AbortSignal,
+  ) => streamNdjson<MissingIconProgressEvent>('/api/bookmarks/icons/refetch-missing/stream', onEvent, signal),
   orderBookmarks: (groupId: string, ids: string[]) =>
     request<void>('PUT', '/api/bookmarks/order', { groupId, ids }),
+  batchMoveBookmarks: (ids: string[], groupId: string) =>
+    request<Bookmark[]>('POST', '/api/bookmarks/batch-move', { ids, groupId }),
+  batchDeleteBookmarks: (ids: string[]) =>
+    request<BatchDeleteResult>('POST', '/api/bookmarks/batch-delete', { ids }),
 
   settings: () => request<Settings>('GET', '/api/settings'),
   patchSettings: (patch: Partial<Settings>) =>
@@ -163,4 +317,10 @@ export const api = {
   /** 旧站 JSON 直接当请求体发，服务端同时接受裸数组与 { items: [...] } */
   importLegacy: (payload: unknown) =>
     request<ImportResult>('POST', '/api/import/legacy', payload),
+
+  downloadExport: (format: 'html' | 'json') => downloadExport(format),
+
+  auditDuplicates: () => request<DuplicateAuditResponse>('GET', '/api/audit/duplicates'),
+  auditLinks: (onEvent: (event: LinkAuditEvent) => void, signal?: AbortSignal) =>
+    streamNdjson<LinkAuditEvent>('/api/audit/links', onEvent, signal),
 }

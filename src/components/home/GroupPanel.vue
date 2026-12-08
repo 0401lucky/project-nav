@@ -1,18 +1,26 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import BookmarkCard from '@/components/home/BookmarkCard.vue'
 import { useFilter } from '@/composables/useFilter'
 import { useGroupCollapse } from '@/composables/useGroupCollapse'
 import { useHomeContext } from '@/composables/homeContext'
+import { useSelection } from '@/composables/useSelection'
+import { useDataStore } from '@/stores/data'
 import type { GroupWithBookmarks } from '@/stores/data'
 import type { Bookmark } from '@/types'
+
+/** 超过该数量时先内联确认，避免误点一次弹出过多标签页 */
+const OPEN_ALL_CONFIRM_THRESHOLD = 5
 
 const props = defineProps<{ entry: GroupWithBookmarks; groupIndex: number }>()
 
 // 高亮区间来自搜索，直接在这里取，省得把整张表 prop 透传下来
+const data = useDataStore()
 const { result, query, activeBookmark } = useFilter()
 const { drag, actions } = useHomeContext()
 const collapse = useGroupCollapse()
+const selection = useSelection()
+
 const searchHasMatches = computed(() => result.value.visibleIds !== null)
 // 搜索只改变显示，不改保存的偏好；无匹配时首页仍按原来的折叠状态展示。
 const collapsed = computed(() => !searchHasMatches.value && collapse.isCollapsed(props.entry.group.id))
@@ -23,10 +31,51 @@ const collapseLabel = computed(() => searchHasMatches.value
 /**
  * 过滤状态下不给拖：重排接口要求带上该分组的**全部**书签 id，
  * 而过滤后只剩子集，提交上去会被服务端判为「缺项」直接 400。
- * 窄屏同样不给拖，由 canDrag 负责。
+ * 整理模式下也禁用拖拽；窄屏同样不给拖，由 canDrag 负责。
  */
 const filtering = computed(() => query.value.trim() !== '')
-const draggable = computed(() => !filtering.value && drag.canDrag.value)
+const draggable = computed(() => !filtering.value && !selection.organizing.value && drag.canDrag.value)
+
+/** 当前分组里实际可见的书签 id：搜索过滤时仅勾选可见项，避免误删隐藏项 */
+const visibleBookmarkIds = computed(() => props.entry.bookmarks.map((bookmark) => bookmark.id))
+const groupAllSelected = computed(() => selection.isGroupSelected(visibleBookmarkIds.value))
+const groupSelectLabel = computed(() =>
+  `${groupAllSelected.value ? '取消全选' : '全选'}「${props.entry.group.name}」的书签`,
+)
+const openAllLabel = computed(() => `打开「${props.entry.group.name}」的全部书签`)
+
+const confirmOpenAll = ref(false)
+
+watch(
+  [() => selection.organizing.value, () => props.entry.bookmarks.length],
+  ([organizing, length]) => {
+    if (organizing || length <= OPEN_ALL_CONFIRM_THRESHOLD) {
+      confirmOpenAll.value = false
+    }
+  },
+)
+
+function openAllBookmarks(): void {
+  confirmOpenAll.value = false
+  for (const bookmark of props.entry.bookmarks) {
+    window.open(bookmark.url, '_blank', 'noopener,noreferrer')
+    data.recordVisit(bookmark.id)
+  }
+}
+
+function onOpenAllClick(): void {
+  const count = props.entry.bookmarks.length
+  if (count === 0) return
+  if (count <= OPEN_ALL_CONFIRM_THRESHOLD) {
+    openAllBookmarks()
+    return
+  }
+  confirmOpenAll.value = !confirmOpenAll.value
+}
+
+function toggleGroupSelection(): void {
+  selection.toggleGroup(visibleBookmarkIds.value)
+}
 
 /**
  * 标题栏整条可拖，但从「添加」「编辑」按钮上按下时不能起拖。
@@ -68,7 +117,12 @@ function onCardRemove(bookmark: Bookmark): void {
 <template>
   <section
     class="panel"
-    :class="{ 'is-collapsed': collapsed, 'is-dragging-over': drag.isDropAtEnd(entry.group.id, entry.bookmarks.length) }"
+    :data-group-id="entry.group.id"
+    :class="{
+      'is-collapsed': collapsed,
+      'is-organizing': selection.organizing.value,
+      'is-dragging-over': drag.isDropAtEnd(entry.group.id, entry.bookmarks.length),
+    }"
     @dragover.prevent="drag.overGroupBody(entry.group.id)"
     @drop.prevent="drag.dropBookmark()"
   >
@@ -98,32 +152,87 @@ function onCardRemove(bookmark: Bookmark): void {
       <h2 class="panel__name" :title="entry.group.name">{{ entry.group.name }}</h2>
       <span class="panel__count">{{ entry.bookmarks.length }}</span>
 
-      <!-- 桌面端悬停或键盘聚焦进来才出现，窄屏常显 -->
+      <!-- 桌面端悬停或键盘聚焦进来才出现，整理态与窄屏常显 -->
       <span class="panel__tools">
-        <button
-          class="panel__tool"
-          type="button"
-          aria-label="添加"
-          title="添加书签到这个分组"
-          @click="actions.addBookmark(entry.group)"
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-          </svg>
-        </button>
-        <button
-          class="panel__tool"
-          type="button"
-          aria-label="编辑"
-          title="编辑分组"
-          @click="actions.editGroup(entry.group)"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M4 20h4L19 9l-4-4L4 16v4Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" />
-          </svg>
-        </button>
+        <template v-if="selection.organizing.value">
+          <button
+            v-if="entry.bookmarks.length > 0"
+            class="panel__select-all"
+            :class="{ 'is-selected': groupAllSelected }"
+            type="button"
+            :aria-label="groupSelectLabel"
+            :aria-pressed="groupAllSelected"
+            @click="toggleGroupSelection"
+          >
+            {{ groupAllSelected ? '取消本组' : '全选本组' }}
+          </button>
+        </template>
+        <template v-else>
+          <button
+            class="panel__tool"
+            type="button"
+            aria-label="添加"
+            title="添加书签到这个分组"
+            @click="actions.addBookmark(entry.group)"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button
+            class="panel__tool"
+            type="button"
+            aria-label="编辑"
+            title="编辑分组"
+            @click="actions.editGroup(entry.group)"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 20h4L19 9l-4-4L4 16v4Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button
+            v-if="entry.bookmarks.length > 0"
+            class="panel__tool"
+            :class="{ 'is-active': confirmOpenAll }"
+            type="button"
+            :aria-label="openAllLabel"
+            :title="openAllLabel"
+            :aria-expanded="entry.bookmarks.length > OPEN_ALL_CONFIRM_THRESHOLD ? confirmOpenAll : undefined"
+            @click="onOpenAllClick"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M14 5h5v5M19 5l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </template>
       </span>
     </header>
+
+    <!-- 组内书签较多时在标题下方展示轻量内联确认，避免原生 confirm 阻塞或被拦截 -->
+    <div
+      v-if="confirmOpenAll && !selection.organizing.value && entry.bookmarks.length > OPEN_ALL_CONFIRM_THRESHOLD"
+      class="panel__confirm"
+      role="region"
+      :aria-label="`确认打开「${entry.group.name}」的全部书签`"
+    >
+      <p class="panel__confirm-text">
+        将打开 {{ entry.bookmarks.length }} 个标签页，可能受浏览器弹窗策略拦截
+      </p>
+      <div class="panel__confirm-actions">
+        <button class="panel__confirm-btn panel__confirm-btn--primary" type="button" @click="openAllBookmarks">
+          确认打开
+        </button>
+        <button class="panel__confirm-btn" type="button" @click="confirmOpenAll = false">
+          取消
+        </button>
+      </div>
+    </div>
 
     <p v-if="!collapsed && entry.bookmarks.length === 0" class="panel__empty">拖动书签到这里，或点 +</p>
 
@@ -141,6 +250,8 @@ function onCardRemove(bookmark: Bookmark): void {
           :bookmark="bookmark"
           :highlight="result.highlights.get(bookmark.id)"
           :active="activeBookmark?.id === bookmark.id"
+          :organizing="selection.organizing.value"
+          :selected="selection.isSelected(bookmark.id)"
           :drag="
             draggable
               ? {
@@ -152,6 +263,7 @@ function onCardRemove(bookmark: Bookmark): void {
           @edit="actions.edit(bookmark)"
           @remove="onCardRemove(bookmark)"
           @move="actions.move(bookmark, $event)"
+          @toggle-select="selection.toggle(bookmark.id)"
         />
       </li>
     </ul>
@@ -249,6 +361,7 @@ function onCardRemove(bookmark: Bookmark): void {
 
 .panel:hover .panel__tools,
 .panel.is-collapsed .panel__tools,
+.panel.is-organizing .panel__tools,
 .panel:focus-within .panel__tools {
   opacity: 1;
 }
@@ -263,9 +376,85 @@ function onCardRemove(bookmark: Bookmark): void {
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 
-.panel__tool:hover {
+.panel__tool:hover,
+.panel__tool.is-active {
   background: rgb(255 255 255 / 0.12);
   color: var(--text);
+}
+
+.panel__select-all {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--glass-card);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.panel__select-all:hover {
+  background: var(--glass-card-hover);
+  color: var(--text);
+}
+
+.panel__select-all.is-selected {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.panel__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 6px 8px;
+  padding: 8px 10px;
+  background: var(--glass-panel);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r-card);
+}
+
+.panel__confirm-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.panel__confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel__confirm-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--glass-card);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-pill);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease), filter var(--dur) var(--ease);
+}
+
+.panel__confirm-btn:hover {
+  background: var(--glass-card-hover);
+  color: var(--text);
+}
+
+.panel__confirm-btn--primary {
+  font-weight: 600;
+  color: #10131a;
+  background: var(--accent);
+  border-color: transparent;
+}
+
+.panel__confirm-btn--primary:hover {
+  background: var(--accent);
+  color: #10131a;
+  filter: brightness(1.08);
 }
 
 .panel__empty {

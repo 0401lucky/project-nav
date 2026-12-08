@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { groupWallpaperThemes } from '@/composables/showcase'
 import { useSettingsStore } from '@/stores/settings'
 import type { Wallpaper, WallpaperOrientation } from '@/types'
 
@@ -32,20 +33,9 @@ const preferred = computed<WallpaperOrientation>(() =>
 )
 
 /** 每个主题挑一张代表：优先当前方向，没有就用另一方向 */
-const tiles = computed<Wallpaper[]>(() => {
-  const byTheme = new Map<string, Wallpaper[]>()
-  for (const item of settings.wallpapers) {
-    const key = item.pairId ?? item.id
-    const bucket = byTheme.get(key)
-    if (bucket === undefined) byTheme.set(key, [item])
-    else bucket.push(item)
-  }
-
-  return [...byTheme.values()].map(
-    (group) =>
-      group.find((item) => item.orientation === preferred.value) ?? (group[0] as Wallpaper),
-  )
-})
+const tiles = computed<Wallpaper[]>(() =>
+  groupWallpaperThemes(settings.wallpapers, preferred.value),
+)
 
 /** 缩略图用最小档，省流量 */
 function thumbSrc(wallpaper: Wallpaper): string {
@@ -187,12 +177,22 @@ async function onPickFile(event: Event): Promise<void> {
   transition: opacity var(--dur) var(--ease);
 }
 
-.cell:hover .tile__remove {
+.cell:hover .tile__remove,
+.cell:focus-within .tile__remove {
   opacity: 1;
 }
 
 .tile__remove:hover {
   background: rgb(200 60 60 / 0.85);
+}
+
+/* 触屏及窄屏没有 hover：删除按钮常显并保证至少 24×24px 热区 */
+@media (max-width: 640px), (hover: none) {
+  .tile__remove {
+    opacity: 1;
+    width: 24px;
+    height: 24px;
+  }
 }
 
 .upload {

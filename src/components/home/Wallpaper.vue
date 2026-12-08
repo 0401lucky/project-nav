@@ -3,6 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import type { Wallpaper } from '@/types'
 
+interface WallpaperLayer {
+  key: string
+  base: Wallpaper
+  portrait: Wallpaper | null
+}
+
 const settings = useSettingsStore()
 
 /**
@@ -18,10 +24,6 @@ function syncOrientation(event: MediaQueryList | MediaQueryListEvent): void {
   portraitNow.value = event.matches
 }
 onMounted(() => orientationQuery.addEventListener('change', syncOrientation))
-onBeforeUnmount(() => orientationQuery.removeEventListener('change', syncOrientation))
-
-/** 大图加载完之前先显示 LQIP，避免背景闪一下 */
-const loaded = ref(false)
 
 const current = computed(() => settings.currentWallpaper)
 
@@ -34,15 +36,136 @@ const portrait = computed(() => {
   return candidate !== null && candidate.id !== base.value?.id ? candidate : null
 })
 
-watch(
-  () => current.value?.id,
-  () => {
-    loaded.value = false
-  },
-)
-
 /** 档位缺失（脏数据）时只留 LQIP，不发出坏请求 */
 const hasTiers = computed(() => (base.value?.widths.length ?? 0) > 0)
+
+const currentLayer = computed<WallpaperLayer | null>(() => {
+  if (base.value === null || !hasTiers.value) return null
+  return {
+    key: `${base.value.id}:${portrait.value?.id ?? ''}`,
+    base: base.value,
+    portrait: portrait.value,
+  }
+})
+
+/** 大图加载完之前先显示 LQIP 或上一张已加载壁纸，避免背景闪一下 */
+const loaded = ref(false)
+/** 上一张已加载完成的壁纸层：切换时垫在底层，待新图淡入完成后再撤掉 */
+const previousLayer = ref<WallpaperLayer | null>(null)
+/** 首次加载出清晰壁纸并进入交叉淡入后，不再退回 LQIP（脏数据无档位时仍回落 LQIP） */
+const hasCrossFaded = ref(false)
+const currentImg = ref<HTMLImageElement | null>(null)
+
+let clearPrevTimer: number | null = null
+let fadeRaf1: number | null = null
+let fadeRaf2: number | null = null
+
+function clearPendingTimers(): void {
+  if (clearPrevTimer !== null) {
+    window.clearTimeout(clearPrevTimer)
+    clearPrevTimer = null
+  }
+  if (fadeRaf1 !== null) {
+    window.cancelAnimationFrame(fadeRaf1)
+    fadeRaf1 = null
+  }
+  if (fadeRaf2 !== null) {
+    window.cancelAnimationFrame(fadeRaf2)
+    fadeRaf2 = null
+  }
+}
+
+function finalizeCrossFade(): void {
+  clearPendingTimers()
+  previousLayer.value = null
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function commitLoaded(expectedKey: string): void {
+  if (currentLayer.value?.key !== expectedKey || loaded.value) return
+  loaded.value = true
+
+  if (previousLayer.value === null) return
+
+  if (prefersReducedMotion()) {
+    finalizeCrossFade()
+    return
+  }
+
+  // transitionend 在后台标签页或极少数场景下可能不触发，加 500ms 兜底确保旧层及时卸载
+  if (clearPrevTimer !== null) window.clearTimeout(clearPrevTimer)
+  clearPrevTimer = window.setTimeout(finalizeCrossFade, 500)
+}
+
+function onCurrentLoad(expectedKey: string): void {
+  if (currentLayer.value?.key !== expectedKey || loaded.value) return
+
+  // 首次加载、减少动效或后台标签页：立刻显示，不拖慢首屏也不被后台暂停的 rAF 阻塞
+  if (previousLayer.value === null || document.hidden || prefersReducedMotion()) {
+    commitLoaded(expectedKey)
+    return
+  }
+
+  // 已排期交叉淡入时忽略重复的 load / complete 补查，避免推迟过渡
+  if (fadeRaf1 !== null || fadeRaf2 !== null) return
+
+  // 强缓存命中时新图在首帧绘制前就已解码；让浏览器先提交一帧 opacity: 0 再淡入
+  fadeRaf1 = window.requestAnimationFrame(() => {
+    fadeRaf1 = null
+    fadeRaf2 = window.requestAnimationFrame(() => {
+      fadeRaf2 = null
+      commitLoaded(expectedKey)
+    })
+  })
+}
+
+function onCurrentTransitionEnd(event: TransitionEvent): void {
+  if (event.propertyName === 'opacity' && loaded.value && previousLayer.value !== null) {
+    finalizeCrossFade()
+  }
+}
+
+watch(currentLayer, (next, prev) => {
+  if (next?.key === prev?.key) return
+
+  clearPendingTimers()
+
+  if (next === null) {
+    previousLayer.value = null
+    hasCrossFaded.value = false
+    loaded.value = false
+    return
+  }
+
+  // 仅当上一张已完整加载时才接管为底层；快速连切时保留最初那张清晰的旧图
+  if (loaded.value && prev !== null) {
+    previousLayer.value = prev
+    hasCrossFaded.value = true
+  }
+
+  loaded.value = false
+})
+
+// 浏览器强缓存命中时新 <img> 可能同步完成解码，渲染后补查一次避免错过 load
+watch(
+  currentLayer,
+  (layer) => {
+    if (layer === null) return
+    const img = currentImg.value
+    if (img !== null && img.complete && img.naturalWidth > 0) {
+      onCurrentLoad(layer.key)
+    }
+  },
+  { flush: 'post', immediate: true },
+)
+
+onBeforeUnmount(() => {
+  orientationQuery.removeEventListener('change', syncOrientation)
+  clearPendingTimers()
+})
 
 function sortedWidths(wallpaper: Wallpaper): number[] {
   return [...wallpaper.widths].sort((a, b) => b - a)
@@ -56,12 +179,11 @@ function srcsetOf(wallpaper: Wallpaper, format: 'avif' | 'webp'): string {
 }
 
 /** <img> 的兜底用最小档 webp：只有不认识 <source> 的浏览器才会用到 */
-const fallbackSrc = computed(() => {
-  const wallpaper = base.value
-  if (wallpaper === null || wallpaper.widths.length === 0) return ''
+function fallbackSrcOf(wallpaper: Wallpaper): string {
+  if (wallpaper.widths.length === 0) return ''
   const smallest = Math.min(...wallpaper.widths)
   return `/wallpapers/${wallpaper.id}-${smallest}.webp`
-})
+}
 
 /**
  * 占位图必须跟着主图的方向走。
@@ -76,6 +198,8 @@ function lqipUrl(wallpaper: Wallpaper | null): string {
 /** 竖屏且有竖版配对时用竖版的占位图，否则用默认源那层 */
 const usePortraitLqip = computed(() => portraitNow.value && portrait.value !== null)
 
+const showLqip = computed(() => !hasCrossFaded.value || currentLayer.value === null)
+
 const lqipStyle = computed(() => {
   const target = usePortraitLqip.value ? portrait.value : base.value
   const url = lqipUrl(target)
@@ -85,35 +209,72 @@ const lqipStyle = computed(() => {
 
 <template>
   <div class="wallpaper">
-    <div class="wallpaper__lqip" :style="lqipStyle" aria-hidden="true" />
+    <div v-if="showLqip" class="wallpaper__lqip" :style="lqipStyle" aria-hidden="true" />
 
-    <picture v-if="base !== null && hasTiers">
-      <!-- 竖版源放在前面：媒体查询命中时优先于后面的默认源 -->
+    <!-- 旧壁纸层：在切换期间垫底，待新层完全淡入后卸载 -->
+    <picture
+      v-if="previousLayer !== null"
+      :key="`prev-${previousLayer.key}`"
+      class="wallpaper__layer wallpaper__layer--prev"
+    >
       <source
-        v-if="portrait"
+        v-if="previousLayer.portrait"
         media="(orientation: portrait)"
         type="image/avif"
-        :srcset="srcsetOf(portrait, 'avif')"
+        :srcset="srcsetOf(previousLayer.portrait, 'avif')"
         sizes="100vw"
       />
       <source
-        v-if="portrait"
+        v-if="previousLayer.portrait"
         media="(orientation: portrait)"
         type="image/webp"
-        :srcset="srcsetOf(portrait, 'webp')"
+        :srcset="srcsetOf(previousLayer.portrait, 'webp')"
+        sizes="100vw"
+      />
+      <source type="image/avif" :srcset="srcsetOf(previousLayer.base, 'avif')" sizes="100vw" />
+      <source type="image/webp" :srcset="srcsetOf(previousLayer.base, 'webp')" sizes="100vw" />
+      <img
+        class="wallpaper__prev-img"
+        :src="fallbackSrcOf(previousLayer.base)"
+        alt=""
+        decoding="sync"
+      />
+    </picture>
+
+    <!-- 当前壁纸层：onload 后平滑淡入 -->
+    <picture
+      v-if="currentLayer !== null"
+      :key="`curr-${currentLayer.key}`"
+      class="wallpaper__layer wallpaper__layer--curr"
+    >
+      <!-- 竖版源放在前面：媒体查询命中时优先于后面的默认源 -->
+      <source
+        v-if="currentLayer.portrait"
+        media="(orientation: portrait)"
+        type="image/avif"
+        :srcset="srcsetOf(currentLayer.portrait, 'avif')"
+        sizes="100vw"
+      />
+      <source
+        v-if="currentLayer.portrait"
+        media="(orientation: portrait)"
+        type="image/webp"
+        :srcset="srcsetOf(currentLayer.portrait, 'webp')"
         sizes="100vw"
       />
       <!-- 默认源必须始终存在：<img> 只有兜底 src、没有 srcset，落到它就只剩最小档 -->
-      <source type="image/avif" :srcset="srcsetOf(base, 'avif')" sizes="100vw" />
-      <source type="image/webp" :srcset="srcsetOf(base, 'webp')" sizes="100vw" />
+      <source type="image/avif" :srcset="srcsetOf(currentLayer.base, 'avif')" sizes="100vw" />
+      <source type="image/webp" :srcset="srcsetOf(currentLayer.base, 'webp')" sizes="100vw" />
       <img
+        ref="currentImg"
         class="wallpaper__img"
         :class="{ 'is-loaded': loaded }"
-        :src="fallbackSrc"
+        :src="fallbackSrcOf(currentLayer.base)"
         alt=""
         decoding="async"
         fetchpriority="high"
-        @load="loaded = true"
+        @load="onCurrentLoad(currentLayer.key)"
+        @transitionend="onCurrentTransitionEnd"
       />
     </picture>
 
@@ -130,7 +291,9 @@ const lqipStyle = computed(() => {
 }
 
 .wallpaper__lqip,
-.wallpaper__img {
+.wallpaper__layer,
+.wallpaper__img,
+.wallpaper__prev-img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -151,8 +314,15 @@ const lqipStyle = computed(() => {
   transition: opacity 420ms var(--ease);
 }
 
-.wallpaper__img.is-loaded {
+.wallpaper__img.is-loaded,
+.wallpaper__prev-img {
   opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallpaper__img {
+    transition: none;
+  }
 }
 
 /* 保证任何壁纸下文字都可读 */

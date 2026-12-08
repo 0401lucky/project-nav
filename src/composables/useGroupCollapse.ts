@@ -1,5 +1,9 @@
 import { ref } from 'vue'
-import { parseCollapsedGroups } from '@/composables/groupCollapse'
+import {
+  areAllGroupsCollapsed,
+  normalizeCollapsedGroupIds,
+  parseCollapsedGroups,
+} from '@/composables/groupCollapse'
 
 const STORAGE_KEY = 'nav.collapsedGroups.v1'
 const collapsedIds = ref(new Set<string>())
@@ -27,6 +31,20 @@ function expand(groupId: string): void {
   if (collapsedIds.value.delete(groupId)) persist()
 }
 
+function collapseAll(groupIds: readonly string[]): void {
+  collapsedIds.value = new Set(normalizeCollapsedGroupIds(groupIds))
+  persist()
+}
+
+function expandAll(): void {
+  collapsedIds.value = new Set()
+  persist()
+}
+
+function areAllCollapsed(groupIds: readonly string[]): boolean {
+  return areAllGroupsCollapsed(collapsedIds.value, groupIds)
+}
+
 /** 当前浏览器的共享 UI 偏好：登录切换及组件卸载不应清掉用户选择。 */
 export function useGroupCollapse() {
   if (!initialized) {
@@ -37,5 +55,5 @@ export function useGroupCollapse() {
       // localStorage 的访问本身也可能抛错，保留默认内存状态继续启动。
     }
   }
-  return { isCollapsed, toggle, expand }
+  return { isCollapsed, toggle, expand, collapseAll, expandAll, areAllCollapsed }
 }

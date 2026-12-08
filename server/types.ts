@@ -26,6 +26,9 @@ export interface BookmarkRow {
   sort_order: number
   created_at: number
   updated_at: number
+  visit_count: number
+  last_visited_at: number | null
+  pinned: number
 }
 
 export interface WallpaperRow {

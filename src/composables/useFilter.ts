@@ -5,6 +5,7 @@
 
 import { computed, ref, watch } from 'vue'
 import { filterBookmarks, stepIndex } from '@/composables/filter'
+import { sortByFrequent } from '@/composables/frequent'
 import { useDataStore } from '@/stores/data'
 import type { GroupWithBookmarks } from '@/stores/data'
 import type { Bookmark } from '@/types'
@@ -31,7 +32,10 @@ export function useFilter() {
       data.byGroup
         .map((entry) => ({
           group: entry.group,
-          bookmarks: entry.bookmarks.filter((bookmark) => ids.has(bookmark.id)),
+          // 搜索命中时组内按置顶/高频优先排序；非搜索态原样返回 data.byGroup，不改动手工顺序
+          bookmarks: sortByFrequent(
+            entry.bookmarks.filter((bookmark) => ids.has(bookmark.id)),
+          ),
         }))
         // 过滤时收起没命中的分组；不过滤时空分组要留着，否则新建的分组看不见
         .filter((entry) => entry.bookmarks.length > 0)

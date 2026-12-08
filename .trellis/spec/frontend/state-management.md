@@ -51,10 +51,16 @@ export const useDataStore = defineStore('data', () => {
 
 派生状态永远从源数据算，不要用 `watch` 同步出第二份 ref——那会立刻产生一致性问题。
 
-### 分组折叠偏好
+### 浏览器级 UI 偏好与多选整理状态
+
+- **分组折叠偏好（`useGroupCollapse`）**：共享模块级 `Set<string>`，支持单组 `toggle`/`expand` 以及整站 `collapseAll`/`expandAll`/`areAllCollapsed`，持久化键 `nav.collapsedGroups.v1`。
+- **赏图态偏好（`useShowcase`）**：共享模块级 `Ref<boolean>`，持久化键 `nav.showcaseMode.v1`，默认展开（`false`），读写异常静默降级，登录切换不清除。
+- **常用区折叠偏好（`FrequentStrip.vue`）**：持久化键 `nav.frequentCollapsed.v1`，仅在非搜索态、非整理态且存在置顶或访问记录时展示，最多 8 条。
+- **批量整理状态（`useSelection`）**：共享模块级 `organizing` 与 `selectedIds`，进入整理态时禁用拖拽与卡片跳链，登出、401 会话过期或进入赏图态时显式 `exit()`；批量移动与批量删除前必须先 `flushPendingDeletes()` 并走快照回滚。
+- **访问计数上报（`data.recordVisit`）**：点击书签或搜索回车时本地立即累加 `visitCount` 并通过 `keepalive: true` 异步上报 `POST /api/bookmarks/:id/visit`；服务端故意**不刷新 `updated_at`**，避免让前端图标缓存键失效。
 
 `useGroupCollapse()` 共享模块级 `Set<string>`，仅通过 `isCollapsed(id)`、`toggle(id)`、
-`expand(id)` 访问；localStorage 的 `nav.collapsedGroups.v1` 保存稳定分组 id 数组。
+`expand(id)`、`collapseAll(ids)`、`expandAll()` 访问；localStorage 的 `nav.collapsedGroups.v1` 保存稳定分组 id 数组。
 首次调用时读取，刷新或重新打开后恢复，组件卸载、搜索过滤及登录切换不清除偏好。
 `parseCollapsedGroups(raw: string | null): string[]` 拒绝损坏 JSON、非数组或混合类型，
 过滤空字符串并去重；存储读取异常使用默认展开，写入失败保留当次内存状态。

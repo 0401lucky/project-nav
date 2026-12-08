@@ -8,9 +8,11 @@ import type { MiddlewareHandler } from 'hono'
 import { requireAuth } from './auth.ts'
 import { DIST_DIR, PUBLIC_DIR } from './lib/paths.ts'
 import { addRoutes } from './routes/add.ts'
+import { auditRoutes } from './routes/audit.ts'
 import { authRoutes } from './routes/auth.ts'
 import { bookmarkRoutes } from './routes/bookmarks.ts'
 import { bootstrapRoutes } from './routes/bootstrap.ts'
+import { exportRoutes } from './routes/export.ts'
 import { groupRoutes } from './routes/groups.ts'
 import { importRoutes } from './routes/import.ts'
 import { metaRoutes } from './routes/meta.ts'
@@ -46,6 +48,8 @@ export function createApp(deps: AppDeps): Hono {
   app.route('/api/settings', settingsRoutes(deps))
   app.route('/api/meta', metaRoutes())
   app.route('/api/import', importRoutes(deps))
+  app.route('/api/export', exportRoutes(deps))
+  app.route('/api/audit', auditRoutes(deps))
   app.route('/api/wallpapers', wallpaperRoutes(deps))
 
   const iconHandler = staticAt(deps.paths.root, () => ICON_CACHE)

@@ -156,6 +156,7 @@ export interface BookmarkPatch {
   url?: string
   description?: string | null
   groupId?: string
+  pinned?: boolean
 }
 
 export function createBookmark(db: Db, input: NewBookmark): Bookmark {
@@ -188,13 +189,15 @@ export function updateBookmark(db: Db, id: string, patch: BookmarkPatch): Bookma
   if (current === undefined) return undefined
 
   const nextGroupId = patch.groupId ?? current.group_id
+  const nextPinned = patch.pinned === undefined ? current.pinned : patch.pinned ? 1 : 0
   execute(
     db,
-    'UPDATE bookmarks SET group_id = ?, title = ?, url = ?, description = ?, updated_at = ? WHERE id = ?',
+    'UPDATE bookmarks SET group_id = ?, title = ?, url = ?, description = ?, pinned = ?, updated_at = ? WHERE id = ?',
     nextGroupId,
     patch.title ?? current.title,
     patch.url ?? current.url,
     patch.description === undefined ? current.description : patch.description,
+    nextPinned,
     Date.now(),
     id,
   )
@@ -205,6 +208,21 @@ export function updateBookmark(db: Db, id: string, patch: BookmarkPatch): Bookma
 
   const updated = findBookmarkRow(db, id)
   return updated === undefined ? undefined : toBookmark(updated)
+}
+
+/**
+ * 原子递增访问计数并记录最近访问时间。
+ * 故意不刷新 updated_at：前端拿 ?v=updatedAt 当图标缓存键，高频点击不该让图标缓存失效。
+ */
+export function recordBookmarkVisit(db: Db, id: string, now = Date.now()): boolean {
+  if (findBookmarkRow(db, id) === undefined) return false
+  execute(
+    db,
+    'UPDATE bookmarks SET visit_count = visit_count + 1, last_visited_at = ? WHERE id = ?',
+    now,
+    id,
+  )
+  return true
 }
 
 export function deleteBookmark(db: Db, id: string): boolean {
@@ -238,6 +256,58 @@ export function reorderBookmarks(db: Db, groupId: string, ids: readonly string[]
         id,
       )
     }
+  })
+}
+
+/**
+ * 批量移入目标分组末尾：保持待移项在既有排序中的相对次序，
+ * 已在目标分组的项保持原样不改 sort_order 与 updated_at。
+ */
+export function batchMoveBookmarks(
+  db: Db,
+  ids: readonly string[],
+  targetGroupId: string,
+): Bookmark[] {
+  const idSet = new Set(ids)
+  return transaction(db, () => {
+    const rows = listBookmarkRows(db)
+    const moving = rows.filter((row) => idSet.has(row.id) && row.group_id !== targetGroupId)
+    if (moving.length > 0) {
+      const now = Date.now()
+      let lastOrder =
+        queryOne<{ max_order: number | null }>(
+          db,
+          'SELECT MAX(sort_order) AS max_order FROM bookmarks WHERE group_id = ?',
+          targetGroupId,
+        )?.max_order ?? null
+      for (const row of moving) {
+        lastOrder = appendSortOrder(lastOrder)
+        execute(
+          db,
+          'UPDATE bookmarks SET group_id = ?, sort_order = ?, updated_at = ? WHERE id = ?',
+          targetGroupId,
+          lastOrder,
+          now,
+          row.id,
+        )
+      }
+    }
+    return listBookmarkRows(db)
+      .filter((row) => idSet.has(row.id))
+      .map(toBookmark)
+  })
+}
+
+/** 批量删除书签，返回实际存在并被删除的 id 列表供调用方清理图标 */
+export function batchDeleteBookmarks(db: Db, ids: readonly string[]): string[] {
+  return transaction(db, () => {
+    const removed: string[] = []
+    for (const id of ids) {
+      if (findBookmarkRow(db, id) === undefined) continue
+      execute(db, 'DELETE FROM bookmarks WHERE id = ?', id)
+      removed.push(id)
+    }
+    return removed
   })
 }
 

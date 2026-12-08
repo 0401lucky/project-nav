@@ -1,5 +1,10 @@
 import { Hono } from 'hono'
-import type { IconRefreshResponse } from '../../shared/types.ts'
+import { stream } from 'hono/streaming'
+import type {
+  BatchDeleteResult,
+  IconRefreshResponse,
+  MissingIconProgressEvent,
+} from '../../shared/types.ts'
 import {
   noContent,
   notFound,
@@ -22,11 +27,14 @@ import {
 } from '../lib/icons.ts'
 import type { IconResult } from '../lib/icons.ts'
 import {
+  batchDeleteBookmarks,
+  batchMoveBookmarks,
   createBookmark,
   deleteBookmark,
   findBookmarkRow,
   findGroupRow,
   listBookmarkRows,
+  recordBookmarkVisit,
   reorderBookmarks,
   setBookmarkHasIcon,
   updateBookmark,
@@ -38,6 +46,17 @@ import type { AppDeps } from '../types.ts'
 const TITLE_MAX = 200
 const DESCRIPTION_MAX = 1000
 const ID_MAX = 64
+const BATCH_MAX = 500
+
+function requireBatchIds(value: unknown): string[] {
+  const ids = requireIdList(value, 'ids')
+  if (ids.length === 0) throw new ValidationError('ids 不能为空')
+  if (ids.length > BATCH_MAX) throw new ValidationError(`单次批量操作不能超过 ${BATCH_MAX} 条`)
+  if (ids.some((id) => id.trim() === '' || id.length > ID_MAX)) {
+    throw new ValidationError('ids 中包含无效的书签 id')
+  }
+  return ids
+}
 
 interface BookmarkBody {
   groupId?: unknown
@@ -45,6 +64,7 @@ interface BookmarkBody {
   url?: unknown
   description?: unknown
   iconUrl?: unknown
+  pinned?: unknown
 }
 
 export function bookmarkRoutes(deps: AppDeps): Hono {
@@ -81,9 +101,71 @@ export function bookmarkRoutes(deps: AppDeps): Hono {
     return c.json(await refetchMissingIcons(deps.db, deps.paths))
   })
 
+  // 流式进度版本：每完成一条立即推送 NDJSON 事件，支持前端实时点亮图标与中途取消
+  app.post('/icons/refetch-missing/stream', (c) => {
+    c.header('Content-Type', 'application/x-ndjson; charset=utf-8')
+    c.header('Cache-Control', 'no-cache')
+    c.header('X-Accel-Buffering', 'no')
+
+    return stream(c, async (s) => {
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      s.onAbort(abort)
+      c.req.raw.signal.addEventListener('abort', abort, { once: true })
+
+      const writeEvent = async (event: MissingIconProgressEvent): Promise<void> => {
+        if (controller.signal.aborted) return
+        try {
+          await s.writeln(JSON.stringify(event))
+        } catch {
+          // 客户端提前关闭连接时中止后续补抓，避免把断开当成服务端异常
+          controller.abort()
+        }
+      }
+
+      try {
+        const report = await refetchMissingIcons(deps.db, deps.paths, {
+          signal: controller.signal,
+          onItem: async (progress) => {
+            await writeEvent({ type: 'progress', ...progress })
+          },
+        })
+        await writeEvent({ type: 'done', report })
+      } finally {
+        c.req.raw.signal.removeEventListener('abort', abort)
+      }
+    })
+  })
+
+  // 批量接口必须注册在 /:id 之前，避免路由解析歧义
+  app.post('/batch-move', async (c) => {
+    const body = await readJson<{ ids?: unknown; groupId?: unknown }>(c)
+    const groupId = requireText(body?.groupId, '分组', ID_MAX)
+    const ids = requireBatchIds(body?.ids)
+    if (findGroupRow(deps.db, groupId) === undefined) return notFound(c, '目标分组不存在')
+
+    const updated = batchMoveBookmarks(deps.db, ids, groupId)
+    return c.json(updated)
+  })
+
+  app.post('/batch-delete', async (c) => {
+    const body = await readJson<{ ids?: unknown }>(c)
+    const ids = requireBatchIds(body?.ids)
+    const removedIds = batchDeleteBookmarks(deps.db, ids)
+    await deleteIcons(deps.paths, removedIds)
+    const payload: BatchDeleteResult = { deleted: removedIds.length }
+    return c.json(payload)
+  })
+
   app.get('/:id', (c) => {
     const row = findBookmarkRow(deps.db, c.req.param('id'))
     return row === undefined ? notFound(c, '书签不存在') : c.json(toBookmark(row))
+  })
+
+  app.post('/:id/visit', (c) => {
+    const id = c.req.param('id')
+    if (!recordBookmarkVisit(deps.db, id)) return notFound(c, '书签不存在')
+    return noContent(c)
   })
 
   /** 图标操作的统一收尾：失败不动旧图标，只把原因带回去 */
@@ -166,6 +248,7 @@ export function bookmarkRoutes(deps: AppDeps): Hono {
       url?: string
       description?: string | null
       groupId?: string
+      pinned?: boolean
     } = {}
 
     if (body?.title !== undefined) patch.title = requireText(body.title, '标题', TITLE_MAX)
@@ -179,6 +262,12 @@ export function bookmarkRoutes(deps: AppDeps): Hono {
         throw new ValidationError('目标分组不存在')
       }
       patch.groupId = groupId
+    }
+    if (body?.pinned !== undefined) {
+      if (typeof body.pinned !== 'boolean') {
+        throw new ValidationError('置顶状态必须是布尔值')
+      }
+      patch.pinned = body.pinned
     }
 
     // 校验全部前置到写库之前，400 时不能留下已生效的改动

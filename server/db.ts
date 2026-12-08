@@ -27,15 +27,18 @@ CREATE TABLE IF NOT EXISTS groups (
 );
 
 CREATE TABLE IF NOT EXISTS bookmarks (
-  id          TEXT PRIMARY KEY,
-  group_id    TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-  title       TEXT NOT NULL,
-  url         TEXT NOT NULL,
-  description TEXT,
-  has_icon    INTEGER NOT NULL DEFAULT 0,
-  sort_order  INTEGER NOT NULL,
-  created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL
+  id              TEXT PRIMARY KEY,
+  group_id        TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  title           TEXT NOT NULL,
+  url             TEXT NOT NULL,
+  description     TEXT,
+  has_icon        INTEGER NOT NULL DEFAULT 0,
+  sort_order      INTEGER NOT NULL,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  visit_count     INTEGER NOT NULL DEFAULT 0,
+  last_visited_at INTEGER,
+  pinned          INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_group ON bookmarks(group_id, sort_order);
 
@@ -77,6 +80,9 @@ export function createDb(file: string): Db {
  */
 function migrate(db: Db): void {
   ensureColumn(db, 'wallpapers', 'widths', "TEXT NOT NULL DEFAULT '[]'")
+  ensureColumn(db, 'bookmarks', 'visit_count', 'INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'bookmarks', 'last_visited_at', 'INTEGER')
+  ensureColumn(db, 'bookmarks', 'pinned', 'INTEGER NOT NULL DEFAULT 0')
 }
 
 function ensureColumn(db: Db, table: string, column: string, definition: string): void {

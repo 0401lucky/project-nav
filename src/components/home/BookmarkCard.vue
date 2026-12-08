@@ -30,9 +30,13 @@ const props = defineProps<{
   }
   /** 搜索框里 ↑↓ 选中的当前项，回车会打开它 */
   active?: boolean
+  /** 处于书签批量整理模式：拦截跳转改为勾选，隐藏更多菜单 */
+  organizing?: boolean
+  /** 整理模式下当前书签是否已选中 */
+  selected?: boolean
 }>()
 
-const emit = defineEmits<{ edit: []; remove: []; move: [groupId: string] }>()
+const emit = defineEmits<{ edit: []; remove: []; move: [groupId: string]; toggleSelect: [] }>()
 
 const data = useDataStore()
 
@@ -65,6 +69,14 @@ watch(
 
 /** 图标文件可能已被清掉，加载失败就退回色块，不显示裂图 */
 const iconFailed = ref(false)
+
+// 重新抓取或上传新图标会刷新 updatedAt，此时重置失败标记以便重新尝试加载
+watch(
+  () => [props.bookmark.hasIcon, props.bookmark.updatedAt],
+  () => {
+    iconFailed.value = false
+  },
+)
 
 const showIcon = computed(() => props.bookmark.hasIcon && !iconFailed.value)
 
@@ -140,6 +152,46 @@ function choose(action: () => void): void {
   action()
 }
 
+function togglePin(): void {
+  void data.updateBookmark(props.bookmark.id, { pinned: !props.bookmark.pinned })
+}
+
+function onLinkClick(event: MouseEvent): void {
+  if (props.organizing) {
+    event.preventDefault()
+    emit('toggleSelect')
+    return
+  }
+  if (event.defaultPrevented) return
+  if (event.target instanceof Element && event.target.closest('button') !== null) return
+  data.recordVisit(props.bookmark.id)
+}
+
+function onLinkAuxClick(event: MouseEvent): void {
+  if (props.organizing) {
+    event.preventDefault()
+    return
+  }
+  if (event.button !== 1) return
+  if (event.target instanceof Element && event.target.closest('button') !== null) return
+  data.recordVisit(props.bookmark.id)
+}
+
+function onContextMenu(event: MouseEvent): void {
+  if (props.organizing) {
+    event.preventDefault()
+    return
+  }
+  openMenu(event)
+}
+
+watch(
+  () => props.organizing,
+  (organizing) => {
+    if (organizing) close()
+  },
+)
+
 // fixed 定位不跟随滚动，所以滚动、改窗口大小、点别处都直接收起
 function dismiss(): void {
   close()
@@ -191,16 +243,42 @@ onBeforeUnmount(() => {
     <a
       ref="card"
       class="card"
-      :class="{ 'is-dragging': dragging, 'is-active': active }"
+      :class="{
+        'is-dragging': dragging,
+        'is-active': active,
+        'is-organizing': organizing,
+        'is-selected': organizing && selected,
+      }"
+      :data-selected="organizing ? String(Boolean(selected)) : undefined"
+      :aria-current="organizing && selected ? 'true' : undefined"
       :href="bookmark.url"
       target="_blank"
       rel="noopener noreferrer"
       :title="bookmark.description ?? bookmark.url"
-      :draggable="drag ? 'true' : undefined"
+      :draggable="organizing ? 'false' : drag ? 'true' : undefined"
       @dragstart="onDragStart"
       @dragend="onDragEnd"
-      @contextmenu="openMenu"
+      @click="onLinkClick"
+      @auxclick="onLinkAuxClick"
+      @contextmenu="onContextMenu"
     >
+      <span
+        v-if="organizing"
+        class="card__check"
+        :class="{ 'is-checked': selected }"
+        aria-hidden="true"
+      >
+        <svg v-if="selected" width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="m5 12.5 4.5 4.5L19 7.5"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </span>
+
       <!-- 图片默认自己就可拖，从图标上按下时拖走的会是图片而不是卡片 -->
       <img
         v-if="showIcon"
@@ -227,7 +305,14 @@ onBeforeUnmount(() => {
         <span v-if="host !== null" class="card__host">{{ host }}</span>
       </span>
 
+      <span v-if="bookmark.pinned" class="card__pin" title="已置顶" aria-label="已置顶">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M16 3a1 1 0 0 1 .7.3l4 4a1 1 0 0 1-.2 1.56l-3.3 2.13-.76 4.58a1 1 0 0 1-1.7.54l-2.8-2.8-5.1 5.1a1 1 0 1 1-1.42-1.42l5.1-5.1-2.8-2.8a1 1 0 0 1 .54-1.7l4.58-.76 2.13-3.3A1 1 0 0 1 16 3Z" />
+        </svg>
+      </span>
+
       <button
+        v-if="!organizing"
         ref="moreButton"
         class="card__more"
         type="button"
@@ -248,6 +333,9 @@ onBeforeUnmount(() => {
     <div v-if="menuOpen" ref="menu" class="card-menu" role="menu" :style="menuStyle">
       <button class="card-menu__item" type="button" role="menuitem" @click="choose(() => emit('edit'))">
         编辑
+      </button>
+      <button class="card-menu__item" type="button" role="menuitem" @click="choose(togglePin)">
+        {{ bookmark.pinned ? '取消置顶' : '置顶到常用' }}
       </button>
 
       <template v-if="moveTargets.length > 0">
@@ -318,6 +406,35 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+.card.is-organizing {
+  cursor: pointer;
+  user-select: none;
+}
+
+.card.is-selected {
+  border-color: var(--accent);
+  background: var(--glass-card-hover);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.card__check {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--stroke-strong);
+  border-radius: 5px;
+  background: rgb(0 0 0 / 0.16);
+  color: #10131a;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.card__check.is-checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
 /* 图片和首字色块共用；多一层 .card 压过 FallbackIcon 自身的圆角 */
 .card .card__icon {
   flex: 0 0 auto;
@@ -362,6 +479,19 @@ onBeforeUnmount(() => {
   background: none;
   border-bottom: 1.5px solid var(--accent);
   font-weight: 600;
+}
+
+.card__pin {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  opacity: 0.85;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.card:hover:not(.is-organizing) .card__pin {
+  opacity: 0;
 }
 
 /* 悬停才出现，带不透明底盖在标题末尾上方，不给它常驻让出宽度 */
@@ -493,6 +623,24 @@ onBeforeUnmount(() => {
     top: 4px;
     transform: none;
     opacity: 1;
+  }
+
+  /* 窄屏竖排卡片在整理态隐藏了更多按钮，复选标记放在右上角空位，不挡图标与文字 */
+  .card__check {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+  }
+
+  .card__pin {
+    position: absolute;
+    right: 28px;
+    top: 9px;
+  }
+
+  /* 窄屏已把置顶微标挪到菜单按钮左侧，不再需要靠 hover 让位，避免触屏粘滞 hover 误隐藏 */
+  .card:hover .card__pin {
+    opacity: 0.85;
   }
 }
 </style>

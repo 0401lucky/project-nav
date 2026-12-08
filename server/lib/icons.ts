@@ -6,12 +6,13 @@ import { unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import type { Sharp } from 'sharp'
-import type { MissingIconFailure, MissingIconReport } from '../../shared/types.ts'
+import type { Bookmark, MissingIconFailure, MissingIconReport } from '../../shared/types.ts'
 import type { Db } from '../types.ts'
 import { decodeIco, isIco } from './ico.ts'
 import type { DataPaths } from './paths.ts'
 import { findBookmarkRow, listBookmarkRows, setBookmarkHasIcon } from './repo.ts'
 import { fetchPage, mapConcurrent, USER_AGENT } from './scraper.ts'
+import { toBookmark } from './serialize.ts'
 
 export const ICON_SIZE = 64
 export const ICON_CONCURRENCY = 4
@@ -231,17 +232,75 @@ export async function cacheIconFromPage(
   return { ok: false, reason: `站点声明的图标不可用：${firstReason ?? '未知原因'}` }
 }
 
-/** 给所有还没有图标的书签补抓一次，返回统计 */
-export async function refetchMissingIcons(db: Db, paths: DataPaths): Promise<MissingIconReport> {
+export interface RefetchMissingProgress {
+  done: number
+  total: number
+  succeeded: number
+  failedCount: number
+  bookmark?: Bookmark
+  failure?: MissingIconFailure
+}
+
+export interface RefetchMissingOptions {
+  signal?: AbortSignal
+  onItem?: (progress: RefetchMissingProgress) => void | Promise<void>
+}
+
+/** 给所有还没有图标的书签补抓一次，返回统计；可选上报单条进度并响应取消信号 */
+export async function refetchMissingIcons(
+  db: Db,
+  paths: DataPaths,
+  options: RefetchMissingOptions = {},
+): Promise<MissingIconReport> {
   const rows = listBookmarkRows(db).filter((row) => row.has_icon === 0)
-  const results = await mapConcurrent(rows, ICON_CONCURRENCY, (row) =>
-    cacheIconFromPage(db, paths, row.id, row.url),
-  )
-  const failed: MissingIconFailure[] = []
-  results.forEach((result, i) => {
-    if (!result.ok) failed.push({ id: rows[i]!.id, title: rows[i]!.title, reason: result.reason })
-  })
-  return { total: rows.length, succeeded: rows.length - failed.length, failed }
+  const total = rows.length
+  if (total === 0) return { total: 0, succeeded: 0, failed: [] }
+
+  const { signal, onItem } = options
+  const failedByIndex: (MissingIconFailure | undefined)[] = new Array(total)
+  let cursor = 0
+  let done = 0
+  let succeeded = 0
+  let failedCount = 0
+
+  async function worker(): Promise<void> {
+    while (cursor < total && !signal?.aborted) {
+      const index = cursor++
+      const row = rows[index]!
+      const result = await cacheIconFromPage(db, paths, row.id, row.url)
+      if (signal?.aborted) return
+
+      let bookmark: Bookmark | undefined
+      let failure: MissingIconFailure | undefined
+      if (result.ok) {
+        succeeded += 1
+        const latest = findBookmarkRow(db, row.id)
+        if (latest !== undefined) bookmark = toBookmark(latest)
+      } else {
+        failedCount += 1
+        failure = { id: row.id, title: row.title, reason: result.reason }
+        failedByIndex[index] = failure
+      }
+
+      done += 1
+      if (onItem !== undefined && !signal?.aborted) {
+        await onItem({
+          done,
+          total,
+          succeeded,
+          failedCount,
+          ...(bookmark === undefined ? {} : { bookmark }),
+          ...(failure === undefined ? {} : { failure }),
+        })
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(ICON_CONCURRENCY, total) }, worker)
+  await Promise.all(workers)
+
+  const failed = failedByIndex.filter((item): item is MissingIconFailure => item !== undefined)
+  return { total, succeeded, failed }
 }
 
 export async function deleteIcons(paths: DataPaths, bookmarkIds: readonly string[]): Promise<void> {

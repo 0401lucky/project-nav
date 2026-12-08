@@ -23,6 +23,9 @@ export function toBookmark(row: BookmarkRow): Bookmark {
     hasIcon: row.has_icon === 1,
     sortOrder: row.sort_order,
     updatedAt: row.updated_at,
+    visitCount: row.visit_count,
+    lastVisitedAt: row.last_visited_at,
+    pinned: row.pinned === 1,
   }
 }
 
