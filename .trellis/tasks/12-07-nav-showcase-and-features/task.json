@@ -1,0 +1,31 @@
+{
+  "id": "nav-showcase-and-features",
+  "name": "nav-showcase-and-features",
+  "title": "导航站交互重构与功能扩展（方案 A + 全套实用功能）",
+  "description": "将导航站升级为纯净赏图态+侧边索引轨（方案 A），并新增高频访问统计与置顶、分组一键与批量整理、导出备份与书签体检，同步打磨壁纸淡入、触屏删除与快捷键细节",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "0401lucky",
+  "assignee": "0401lucky",
+  "createdAt": "2026-12-07",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-07-ui-showcase-rail",
+    "12-07-visit-stats-pin",
+    "12-07-group-actions-batch",
+    "12-07-export-audit-progress"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

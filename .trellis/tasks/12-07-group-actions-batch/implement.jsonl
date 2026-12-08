@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "待删除 flushPendingDeletes 规则、乐观更新与分组折叠规范"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "fixed 悬浮栏层叠铁律、无障碍与点击冒泡规范"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "A 形态 composable 与纯逻辑拆分规范"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "批量移动/删除跨层类型与事务边界检查"}

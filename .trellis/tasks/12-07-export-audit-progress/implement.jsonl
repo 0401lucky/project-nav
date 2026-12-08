@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/icon-pipeline.md", "reason": "图标补抓契约、错误矩阵与向后兼容要求"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "设置面板组件结构、无障碍与异步 loading 规范"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "单条图标刷新 replaceBookmark 约定与 401 处理"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "NDJSON 流式事件与 shared/types.ts 契约一致性"}

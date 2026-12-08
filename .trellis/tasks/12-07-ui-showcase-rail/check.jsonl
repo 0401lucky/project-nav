@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "验证命令、禁用模式、e2e 三条硬规矩与 elementFromPoint 验收"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "层叠顺序、可访问名字唯一性与触屏无 hover 审查"}

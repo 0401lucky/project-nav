@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端验证命令、禁用模式、e2e 三条硬规矩与 elementFromPoint 要求"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "层叠顺序、backdrop-filter 预算与移动端无 hover 检查"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "跨层边界与 round-trip 一致性复核"}
+{"file": ".trellis/spec/backend/icon-pipeline.md", "reason": "补抓图标升级的向后兼容与测试复核"}

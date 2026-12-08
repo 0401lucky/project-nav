@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端架构约束、依赖白名单与性能预算"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "组件结构、样式令牌、层叠铁律与无障碍约定"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "三 store 约束、乐观更新与服务端同步模式"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "composable 形态与纯函数拆分规范"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "前后端跨层类型与数据流契约检查"}
+{"file": ".trellis/spec/backend/icon-pipeline.md", "reason": "图标管道契约与补抓接口约束"}

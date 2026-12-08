@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端性能预算、依赖白名单与 backdrop-filter 约束"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "组件写法、层叠铁律（Wallpaper/fixed 弹层）、移动端与无障碍规范"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "A 形态模块级 composable 与纯逻辑拆分规范"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "壁纸选择模型与分组折叠交互规则"}

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "验证命令、禁用模式与 e2e 三条硬规矩"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "BatchActionBar 层叠命中与移动端可达性检查"}

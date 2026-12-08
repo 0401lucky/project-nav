@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "乐观更新、快照回滚与本地数组顺序约定"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "卡片菜单、无障碍与样式令牌规范"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "纯逻辑模块拆分与零运行时 import 约束"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "SQLite → API → shared/types.ts → 前端全链路一致性检查"}
