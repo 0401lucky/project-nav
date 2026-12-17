@@ -84,28 +84,33 @@ export const useDataStore = defineStore('data', () => {
 首页登录后只发一次 `/api/bootstrap`，拿到全量数据：
 
 ```ts
-async function loadAll(): Promise<void> {
+async function loadAll(session: AbortSignal): Promise<boolean> {
+  if (session.aborted) return false
   const payload = await api.bootstrap()
+  if (session.aborted) return false
   data.applyBootstrap(payload)
   settings.applyBootstrap(payload)
+  return true
 }
 ```
 
 之后所有改动都在本地改。没有轮询、没有重新拉取（导入完成后会再调一次 `loadAll`）。
 
-### 写操作一律乐观更新
+### 写操作与会话隔离
 
-固定三段式，三个 store 都一样：
+在第一次 await 之前用 `sessionSignal()` 捕获本次会话。以创建书签为例：
 
 ```ts
 async function createBookmark(input: BookmarkInput): Promise<Bookmark | null> {
+  const session = sessionSignal()
   const snap = snapshot()                          // 1. 先存快照
   try {
     const created = await api.createBookmark(input)
+    if (session.aborted) return null
     bookmarks.value = [...bookmarks.value, created] // 2. 成功就落地
     return created
   } catch (error) {
-    handleFailure(error, snap)                     // 3. 失败回滚 + 提示 + 处理 401
+    handleFailure(error, snap, session)            // 3. 仅当前会话回滚和提示
     return null
   }
 }
@@ -115,20 +120,22 @@ async function createBookmark(input: BookmarkInput): Promise<Bookmark | null> {
 顺序是「快照 → 改本地 → 发请求 → 失败 `handleFailure`」，快照照样要存。
 
 ```ts
-function handleFailure(error: unknown, snap: Snapshot): void {
+function handleFailure(error: unknown, snap: Snapshot, session: AbortSignal): void {
+  if (session.aborted) return
   restore(snap)
-  if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
   toast.error(describeError(error))
 }
 ```
 
-`handleFailure` 是三件事的合并：回滚、会话失效退回登录屏、把错误翻译成一句人话。
-**任何写操作失败都必须走它**，不要各写一份。
+旧请求的成功回包、失败快照、延迟任务都可能覆盖重新登录后的数据。
+每次跨越异步边界后，写状态或发起下一次请求前都要检查原信号。
 
 ### 成功后以服务端返回为准
 
 ```ts
+const session = sessionSignal()
 const updated = await api.updateGroup(id, patch)
+if (session.aborted) return false
 // 以服务端返回为准，避免本地推断和真实结果有偏差
 groups.value = groups.value.map((group) => (group.id === id ? updated : group))
 ```
@@ -174,7 +181,7 @@ const byGroup = computed<GroupWithBookmarks[]>(() => { /* ... */ })
 
 ## 401 的处理
 
-`api/client.ts` 默认把 401 当「会话失效」，抛 `UnauthorizedError`。
+`api/client.ts` 收到当前会话的 401 时先通知 `onSessionExpiry`，再抛 `SessionEndedError`。
 但**登录接口必须显式关掉**这个行为：
 
 ```ts
@@ -185,8 +192,9 @@ login: (password: string) =>
 否则「密码错误」（服务端也返回 401）会被翻译成「登录已失效，请重新登录」，
 用户看到的是错误的提示。
 
-`UnauthorizedError` 冒泡到 store 后由 `handleFailure` / `reportFailure` 调
-`auth.markUnauthorized()`，整站退回登录屏。
+`App.vue` 注册 `auth.markUnauthorized`，在登录态变为 false 时同步关闭面板、清空私有数据和待删队列。
+主动退出前先提交待删项。旧会话的 401 不得终止新会话。
+用 `e2e/session-lifecycle.spec.ts` 验证过期、重新登录、错误密码、主动退出和导出中断。
 
 ---
 

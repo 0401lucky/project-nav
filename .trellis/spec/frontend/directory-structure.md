@@ -14,7 +14,7 @@ src/
 ├── env.d.ts                 Vite 客户端类型声明
 │
 ├── api/
-│   └── client.ts            唯一 HTTP 出口 + UnauthorizedError / ApiError + describeError
+│   └── client.ts            唯一 HTTP 出口 + SessionEndedError / ApiError + describeError
 │
 ├── stores/                  Pinia，只有三个
 │   ├── auth.ts              登录态、密码错误、锁定

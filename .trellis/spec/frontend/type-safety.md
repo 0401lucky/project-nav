@@ -134,7 +134,7 @@ wallpapers.value = (manifest.wallpapers as WallpaperManifestEntry[]).map((entry)
 ### 用类区分错误类型
 
 ```ts
-export class UnauthorizedError extends Error { /* ... */ }
+export class SessionEndedError extends Error { /* ... */ }
 export class ApiError extends Error {
   readonly status: number
   readonly detail: string | undefined
@@ -144,7 +144,7 @@ export class ApiError extends Error {
 调用方用 `instanceof` 收窄，而不是拿字符串比对 message：
 
 ```ts
-if (error instanceof ApiError) {
+if (thrown instanceof ApiError) {
   locked.value = thrown.status === 429
   error.value = thrown.detail ?? thrown.message
 }
