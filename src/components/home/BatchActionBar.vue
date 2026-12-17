@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { sessionSignal } from '@/api/client'
 import { useSelection } from '@/composables/useSelection'
 import { useToast } from '@/composables/useToast'
 import { useDataStore } from '@/stores/data'
@@ -10,6 +11,7 @@ const CONFIRM_RESET_MS = 3000
 const data = useDataStore()
 const selection = useSelection()
 const toast = useToast()
+const session = sessionSignal()
 
 const targetGroupId = ref(data.groups[0]?.id ?? '')
 const busy = ref(false)
@@ -62,7 +64,7 @@ async function onMove(): Promise<void> {
   busy.value = true
   try {
     const ok = await data.batchMoveBookmarks(ids, targetGroupId.value)
-    if (ok) {
+    if (ok && !session.aborted) {
       selection.clear()
       toast.show(`已将 ${ids.length} 条移到「${groupName}」`)
     }
@@ -89,7 +91,7 @@ async function onDeleteClick(): Promise<void> {
   busy.value = true
   try {
     const ok = await data.batchDeleteBookmarks(ids)
-    if (ok) {
+    if (ok && !session.aborted) {
       selection.clear()
       toast.show(`已删除 ${ids.length} 条书签`)
     }

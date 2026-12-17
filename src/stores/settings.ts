@@ -6,9 +6,8 @@
 
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { UnauthorizedError, api, describeError } from '@/api/client'
+import { api, describeError, sessionSignal } from '@/api/client'
 import { useToast } from '@/composables/useToast'
-import { useAuthStore } from '@/stores/auth'
 import type { BootstrapResponse, SearchEngine, Settings, Wallpaper, WallpaperOrientation } from '@/types'
 
 /** 与 scripts/build-wallpapers.ts 写出的 manifest.json 对应 */
@@ -71,11 +70,12 @@ export const useSettingsStore = defineStore('settings', () => {
    */
   async function loadPublicManifest(): Promise<void> {
     if (wallpapers.value.length > 0) return
+    const session = sessionSignal()
     try {
       const response = await fetch('/wallpapers/manifest.json')
       if (!response.ok) return
       const manifest = (await response.json()) as { wallpapers?: unknown }
-      if (!Array.isArray(manifest.wallpapers)) return
+      if (session.aborted || wallpapers.value.length > 0 || !Array.isArray(manifest.wallpapers)) return
       wallpapers.value = (manifest.wallpapers as WallpaperManifestEntry[]).map((entry) => ({
         id: entry.id,
         builtin: true,
@@ -95,12 +95,14 @@ export const useSettingsStore = defineStore('settings', () => {
     bookmarkletToken.value = next.bookmarkletToken
   }
 
-  /** 退出登录时清掉敏感与个性化字段；壁纸清单是公开构建产物，留着给登录屏当背景 */
+  /** 登录屏只保留内置公开壁纸，bootstrap 里的上传壁纸不随之保留。 */
   function reset(): void {
     wallpaper.value = ''
     searchEngine.value = { ...FALLBACK_SEARCH_ENGINE }
     accent.value = '#e8c87a'
     bookmarkletToken.value = ''
+    wallpapers.value = wallpapers.value.filter((item) => item.builtin)
+    saving.value = false
   }
 
   // ---------------- 写操作 ----------------
@@ -128,24 +130,23 @@ export const useSettingsStore = defineStore('settings', () => {
     accent.value = snap.accent
   }
 
-  function reportFailure(error: unknown): void {
-    if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
-    toast.error(describeError(error))
-  }
-
   /** 乐观改设置，失败回滚并以服务端返回为准覆盖本地 */
   async function patchSettings(change: Partial<Settings>): Promise<boolean> {
+    const session = sessionSignal()
     const snap = snapshot()
     if (change.wallpaper !== undefined) wallpaper.value = change.wallpaper
     if (change.searchEngine !== undefined) searchEngine.value = { ...change.searchEngine }
     if (change.accent !== undefined) accent.value = change.accent
 
     try {
-      applySettings(await api.patchSettings(change))
+      const next = await api.patchSettings(change)
+      if (session.aborted) return false
+      applySettings(next)
       return true
     } catch (error) {
+      if (session.aborted) return false
       restore(snap)
-      reportFailure(error)
+      toast.error(describeError(error))
       return false
     }
   }
@@ -157,22 +158,25 @@ export const useSettingsStore = defineStore('settings', () => {
   const selectWallpaper = (id: string) => patchSettings({ wallpaper: id })
 
   async function uploadWallpaper(file: File): Promise<boolean> {
+    const session = sessionSignal()
     saving.value = true
     try {
       const created = await api.uploadWallpaper(file)
+      if (session.aborted) return false
       wallpapers.value = [...wallpapers.value, created]
       // 上传完直接换过去，省得用户再点一次
       await patchSettings({ wallpaper: created.id })
-      return true
+      return !session.aborted
     } catch (error) {
-      reportFailure(error)
+      if (!session.aborted) toast.error(describeError(error))
       return false
     } finally {
-      saving.value = false
+      if (!session.aborted) saving.value = false
     }
   }
 
   async function removeWallpaper(id: string): Promise<boolean> {
+    const session = sessionSignal()
     const before = wallpapers.value
     const wasSelected = wallpaper.value === id
 
@@ -182,11 +186,12 @@ export const useSettingsStore = defineStore('settings', () => {
 
     try {
       await api.deleteWallpaper(id)
-      return true
+      return !session.aborted
     } catch (error) {
+      if (session.aborted) return false
       wallpapers.value = before
       if (wasSelected) wallpaper.value = id
-      reportFailure(error)
+      toast.error(describeError(error))
       return false
     }
   }

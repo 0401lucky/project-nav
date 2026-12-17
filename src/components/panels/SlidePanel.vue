@@ -41,6 +41,7 @@ watch(
       panel.value?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
     })
   },
+  { immediate: true },
 )
 </script>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ApiError, api, describeError } from '@/api/client'
+import { ApiError, api, describeError, sessionSignal } from '@/api/client'
 import type { BookmarkInput } from '@/api/client'
 import FallbackIcon from '@/components/ui/FallbackIcon.vue'
 import { useGroupCollapse } from '@/composables/useGroupCollapse'
@@ -20,6 +20,7 @@ const emit = defineEmits<{ saved: []; cancel: [] }>()
 
 const data = useDataStore()
 const collapse = useGroupCollapse()
+const session = sessionSignal()
 
 const isEdit = computed(() => props.bookmark != null)
 
@@ -28,7 +29,23 @@ const title = ref(props.bookmark?.title ?? props.prefill?.title ?? '')
 const description = ref(props.bookmark?.description ?? '')
 const groupId = ref(props.bookmark?.groupId ?? props.defaultGroupId ?? data.groups[0]?.id ?? '')
 
+type FieldSource = 'empty' | 'auto' | 'prefill' | 'manual'
+
+let titleSource: FieldSource = title.value.trim() === '' ? 'empty' : 'prefill'
+let descriptionSource: FieldSource = description.value.trim() === '' ? 'empty' : 'manual'
+
+// 即使明确清空输入，也把它记为手填，不能再被异步抓取补回。
+function editTitle(): void {
+  titleSource = 'manual'
+}
+
+function editDescription(): void {
+  descriptionSource = 'manual'
+}
+
+const urlKey = computed(() => metadataKey(url.value))
 const candidates = ref<string[]>([])
+let candidateKey = ''
 const chosenIcon = ref<string | null>(null)
 const fetching = ref(false)
 const fetchNote = ref<string | null>(null)
@@ -40,38 +57,58 @@ const canSave = computed(
   () => !saving.value && title.value.trim() !== '' && url.value.trim() !== '' && groupId.value !== '',
 )
 
+/** 只做同址比较，不代替服务端校验。裸域名和相同的根路径写法不算更换网址。 */
+function metadataKey(value: string): string {
+  const raw = value.trim()
+  if (raw === '') return ''
+  const hasScheme = /^https?:\/\//i.test(raw)
+  try {
+    const parsed = new URL(hasScheme ? raw : 'https://' + raw)
+    if (!hasScheme && !parsed.hostname.includes('.') && parsed.hostname !== 'localhost') return raw
+    return parsed.href
+  } catch {
+    return raw
+  }
+}
+
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
-/** 最近一次发起抓取的网址：同一网址不重复抓（含抓完回写 finalUrl 触发的那次） */
 let lastRequested = ''
 let requestSeq = 0
+let applyingFinalUrl = false
 
 /**
  * 贴完网址自动补全标题、描述与图标候选。
- * 只在新增时抓：编辑时页面已经有用户确认过的内容，再去覆盖会让人白改一场。
+ * 只在新增时抓：已经由用户确认过的内容不应被覆盖。
  */
 async function fetchMeta(): Promise<void> {
-  const target = url.value.trim()
-  if (target === '' || isEdit.value || target === lastRequested) return
+  const target = urlKey.value
+  if (target === '' || isEdit.value || session.aborted || target === lastRequested) return
 
   lastRequested = target
   const seq = ++requestSeq
   fetching.value = true
   fetchNote.value = null
   try {
-    const meta = await api.meta(target)
-    // 抓取期间用户改了网址：这份结果已过期，丢掉，改后的网址有自己的那次抓取
-    if (url.value.trim() !== target) return
-    if (meta.finalUrl !== '') {
-      lastRequested = meta.finalUrl
+    const meta = await api.meta(url.value.trim())
+    // 序号也要检查：A → B → A 时，第一份 A 仍然过期。
+    if (session.aborted || seq !== requestSeq || urlKey.value !== target) return
+    if (meta.finalUrl.trim() !== '') {
+      // 服务端补协议或重定向仍然是本次抓取，不能触发换址回收。
+      applyingFinalUrl = true
       url.value = meta.finalUrl
+      applyingFinalUrl = false
+      lastRequested = urlKey.value
     }
-    // 只填空字段，不覆盖用户已经敲进去的内容
-    if (meta.title !== undefined && title.value.trim() === '') title.value = meta.title
-    if (meta.description !== undefined && description.value.trim() === '') {
+    if (meta.title !== undefined && titleSource === 'empty') {
+      title.value = meta.title
+      titleSource = 'auto'
+    }
+    if (meta.description !== undefined && descriptionSource === 'empty') {
       description.value = meta.description
+      descriptionSource = 'auto'
     }
     candidates.value = meta.iconCandidates
-    // 默认选中排第一的候选（服务端已按「页面声明的图标 > 分享图」排好序），不点也能带上图标
+    candidateKey = urlKey.value
     chosenIcon.value = meta.iconCandidates[0] ?? null
     if (meta.error !== undefined) {
       fetchNote.value = `没能抓取到信息（${meta.error}），可以手动填写`
@@ -79,29 +116,54 @@ async function fetchMeta(): Promise<void> {
       fetchNote.value = '这个站点没有提供图标，会用首字色块'
     }
   } catch (error) {
-    if (url.value.trim() !== target) return
+    if (session.aborted || seq !== requestSeq || urlKey.value !== target) return
     // 抓取失败不阻塞保存
     fetchNote.value =
       error instanceof ApiError ? `没能抓取到信息：${error.message}` : '没能抓取到信息，可以手动填写'
   } finally {
-    // 只有最新一次抓取结束才收起「正在抓取」，旧请求晚回来不该把它提前关掉
     if (seq === requestSeq) fetching.value = false
   }
 }
 
-/** 输入停顿 500ms 后抓一次，避免每敲一个字符就发请求 */
-watch(url, () => {
-  if (isEdit.value) return
+function scheduleMeta(): void {
   clearTimeout(debounceTimer)
   debounceTimer = setTimeout(fetchMeta, 500)
-})
+}
+
+watch(urlKey, (next, previous) => {
+  if (isEdit.value || applyingFinalUrl) return
+  clearTimeout(debounceTimer)
+  requestSeq += 1
+  lastRequested = ''
+  fetching.value = false
+  fetchNote.value = null
+  candidates.value = []
+  candidateKey = ''
+  chosenIcon.value = null
+
+  // 收藏按钮带来的原网页标题可留给原网址，但不能串给另一个站点。
+  if (titleSource === 'auto' || (titleSource === 'prefill' && previous !== '')) {
+    title.value = ''
+    titleSource = 'empty'
+  }
+  if (descriptionSource === 'auto') {
+    description.value = ''
+    descriptionSource = 'empty'
+  }
+  if (next !== '') scheduleMeta()
+}, { flush: 'sync' })
+
+if (!isEdit.value && urlKey.value !== '') scheduleMeta()
 
 function flushDebounce(): void {
   clearTimeout(debounceTimer)
   if (!isEdit.value) void fetchMeta()
 }
 
-onBeforeUnmount(() => clearTimeout(debounceTimer))
+onBeforeUnmount(() => {
+  clearTimeout(debounceTimer)
+  requestSeq += 1
+})
 
 // ---------------- 编辑时的图标操作：立即生效，不等「保存修改」 ----------------
 
@@ -132,11 +194,12 @@ async function runIcon(
   iconNote.value = null
   try {
     const result = await task(id)
+    if (session.aborted) return
     data.replaceBookmark(result.bookmark)
     iconNote.value =
       result.error === undefined ? { text: success, error: false } : { text: result.error, error: true }
   } catch (error) {
-    iconNote.value = { text: describeError(error), error: true }
+    if (!session.aborted) iconNote.value = { text: describeError(error), error: true }
   } finally {
     iconBusy.value = null
   }
@@ -164,6 +227,7 @@ function onPaste(event: ClipboardEvent): void {
 }
 
 async function save(): Promise<void> {
+  if (session.aborted) return
   if (!canSave.value) {
     formError.value =
       title.value.trim() === ''
@@ -177,14 +241,15 @@ async function save(): Promise<void> {
   saving.value = true
   formError.value = null
 
+  const icon = candidateKey === urlKey.value ? chosenIcon.value : null
   const input: BookmarkInput = {
     groupId: groupId.value,
     title: title.value.trim(),
     url: url.value.trim(),
     description: description.value.trim() === '' ? null : description.value.trim(),
-    // 只有用户真的选了图标才带上 iconUrl：传 null 会被服务端当成「清除图标」，
-    // 编辑时什么都不选反而会把原图标抹掉
-    ...(chosenIcon.value === null ? {} : { iconUrl: chosenIcon.value }),
+    // 候选只属于抓取时的网址。取消选择和编辑时都不发送 null，
+    // 因为 null 是服务端的「清除图标」，不是保持原样。
+    ...(icon === null ? {} : { iconUrl: icon }),
   }
 
   let ok: boolean
@@ -193,11 +258,11 @@ async function save(): Promise<void> {
   } else {
     const created = await data.createBookmark(input)
     ok = created !== null
-    if (created !== null) collapse.expand(created.groupId)
+    if (created !== null && !session.aborted) collapse.expand(created.groupId)
   }
 
   saving.value = false
-  if (ok) emit('saved')
+  if (ok && !session.aborted) emit('saved')
 }
 </script>
 
@@ -221,12 +286,12 @@ async function save(): Promise<void> {
 
     <div class="field">
       <label class="field__label" for="bm-title">标题</label>
-      <input id="bm-title" v-model="title" class="input" type="text" placeholder="标题" />
+      <input id="bm-title" v-model="title" class="input" type="text" placeholder="标题" @input="editTitle" />
     </div>
 
     <div class="field">
       <label class="field__label" for="bm-desc">描述</label>
-      <textarea id="bm-desc" v-model="description" class="textarea" placeholder="可选" rows="2" />
+      <textarea id="bm-desc" v-model="description" class="textarea" placeholder="可选" rows="2" @input="editDescription" />
     </div>
 
     <div class="field">

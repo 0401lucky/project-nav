@@ -3,9 +3,8 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import AuditSection from '@/components/panels/AuditSection.vue'
 import ImportSection from '@/components/panels/ImportSection.vue'
 import WallpaperPicker from '@/components/panels/WallpaperPicker.vue'
-import { UnauthorizedError, api, describeError } from '@/api/client'
+import { api, describeError, sessionSignal } from '@/api/client'
 import { useToast } from '@/composables/useToast'
-import { useAuthStore } from '@/stores/auth'
 import { useDataStore } from '@/stores/data'
 import { useSettingsStore } from '@/stores/settings'
 import type { MissingIconFailure, MissingIconReport, SearchEngine } from '@/types'
@@ -15,6 +14,7 @@ const emit = defineEmits<{ logout: []; imported: [] }>()
 const settings = useSettingsStore()
 const data = useDataStore()
 const toast = useToast()
+const session = sessionSignal()
 
 const PRESETS: SearchEngine[] = [
   { name: 'Google', template: 'https://www.google.com/search?q=%s' },
@@ -128,8 +128,7 @@ async function repairIcons(): Promise<void> {
       }
     }
   } catch (error) {
-    if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
-    toast.error(describeError(error))
+    if (!session.aborted) toast.error(describeError(error))
   } finally {
     if (repairController === controller) repairController = null
     repairing.value = false

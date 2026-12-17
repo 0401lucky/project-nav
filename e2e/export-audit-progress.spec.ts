@@ -56,7 +56,7 @@ test.afterEach(async ({ page }) => {
 test.describe('数据导出、书签体检与补抓图标进度', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('导出 HTML 与 JSON 备份：文件结构正确且 JSON 不包含 bookmarkletToken', async ({ page }) => {
+  test('导出 HTML 与 JSON：可导入范围说明清晰，JSON 不含 bookmarkletToken', async ({ page }) => {
     const stamp = Date.now()
     const groupName = `导出组 <A&B> ${stamp}`
     const title = `导出书签 & "测试" ${stamp}`
@@ -76,6 +76,9 @@ test.describe('数据导出、书签体检与补抓图标进度', () => {
     await openSettings(page)
     const dialog = page.getByRole('dialog', { name: '设置' })
     await expect(dialog.getByRole('heading', { name: '导入与导出', exact: true })).toBeVisible()
+    await expect(dialog.getByText('旧站导出的 JSON', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('导出书签数据 JSON', { exact: true })).toBeVisible()
+    await expect(dialog.getByText(/仅供留档，不能导回本站。整站恢复请备份 data\/ 目录。/)).toBeVisible()
 
     // 导出 HTML
     const [htmlDownload] = await Promise.all([
@@ -90,7 +93,7 @@ test.describe('数据导出、书签体检与补抓图标进度', () => {
     expect(htmlContent).toContain(`导出组 &lt;A&amp;B&gt; ${stamp}`)
     expect(htmlContent).toContain(`导出书签 &amp; &quot;测试&quot; ${stamp}`)
 
-    // 导出 JSON 备份
+    // 导出留档用的 JSON
     const [jsonDownload] = await Promise.all([
       page.waitForEvent('download'),
       dialog.getByRole('button', { name: '导出 JSON', exact: true }).click(),

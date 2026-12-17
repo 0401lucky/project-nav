@@ -1,21 +1,20 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { UnauthorizedError, api, describeError } from '@/api/client'
+import { api, describeError, sessionSignal } from '@/api/client'
 import { useToast } from '@/composables/useToast'
-import { useAuthStore } from '@/stores/auth'
 import type { ImportResult } from '@/types'
 
 const emit = defineEmits<{ imported: [] }>()
 
 const toast = useToast()
+const session = sessionSignal()
 const busy = ref(false)
 
 const htmlInput = ref<HTMLInputElement | null>(null)
 const jsonInput = ref<HTMLInputElement | null>(null)
 
 function handleError(error: unknown): void {
-  if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
-  toast.error(describeError(error))
+  if (!session.aborted) toast.error(describeError(error))
 }
 
 function report(result: ImportResult): void {
@@ -27,9 +26,12 @@ function report(result: ImportResult): void {
 }
 
 async function run(task: () => Promise<ImportResult>): Promise<void> {
+  if (session.aborted) return
   busy.value = true
   try {
-    report(await task())
+    const result = await task()
+    if (session.aborted) return
+    report(result)
     emit('imported')
   } catch (error) {
     handleError(error)
@@ -42,7 +44,8 @@ async function runExport(format: 'html' | 'json'): Promise<void> {
   busy.value = true
   try {
     await api.downloadExport(format)
-    toast.show(format === 'html' ? '已导出书签 HTML' : '已导出 JSON 备份')
+    if (session.aborted) return
+    toast.show(format === 'html' ? '已导出书签 HTML' : '已导出书签数据 JSON')
   } catch (error) {
     handleError(error)
   } finally {
@@ -77,7 +80,7 @@ async function onJson(event: Event): Promise<void> {
   try {
     payload = JSON.parse(await file.text())
   } catch {
-    toast.error('这个文件不是合法的 JSON')
+    if (!session.aborted) toast.error('这个文件不是合法的 JSON')
     return
   }
   await run(() => api.importLegacy(payload))
@@ -112,8 +115,10 @@ async function onJson(event: Event): Promise<void> {
 
     <div class="import__row">
       <div class="import__text">
-        <p class="import__title">导出完整 JSON 备份</p>
-        <p class="field__hint">含分组、书签与界面设置，不含令牌与登录凭据</p>
+        <p class="import__title">导出书签数据 JSON</p>
+        <p class="field__hint">
+          包含分组、书签和部分界面设置，不含图片、令牌或登录凭据。仅供留档，不能导回本站。整站恢复请备份 data/ 目录。
+        </p>
       </div>
       <button class="btn" type="button" :disabled="busy" @click="runExport('json')">导出 JSON</button>
     </div>
