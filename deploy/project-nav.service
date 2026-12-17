@@ -1,0 +1,13 @@
+[Unit]
+Description=Deploy the current project-nav image
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/apps/nav
+StateDirectory=project-nav
+StateDirectoryMode=0700
+ExecStart=/bin/bash /usr/local/lib/project-nav/deploy.sh
+TimeoutStartSec=15min

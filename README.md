@@ -45,6 +45,18 @@ docker compose up -d --build
 > 而带 Secure 的 Cookie 在 http 下浏览器不会回传——症状是「密码明明是对的，
 > 却一直跳回登录页」。
 
+## 自动构建与部署
+
+[Container image](.github/workflows/image.yml) 对发往 `main` 的 PR 执行 Node 24 构建、类型检查和单测。
+推送到 `main` 或在 Actions 中手动运行该分支时，还会启动生产容器检查首页、壁纸清单和鉴权。
+通过后发布 `ghcr.io/0401lucky/project-nav:sha-<完整提交号>`，只有当前主分支版本会更新 `latest`。
+
+生产主机用 [project-nav.timer](deploy/project-nav.timer) 每 3 分钟检查镜像，复用本机 GHCR 拉取凭据。
+Actions 的成功状态表示镜像已通过相应检查，部署结果可在主机用
+`journalctl -u project-nav.service -n 30` 和 `docker inspect nav` 查看。
+部署期间会短暂停站，保留上一个镜像及最近一次停机备份。
+安装、暂停和恢复步骤见[部署说明](deploy/README.md)。
+
 ## 备份与恢复
 
 **整站数据备份要保存完整的 `./data/` 目录**：SQLite、图标缓存和上传的壁纸都在里面。
