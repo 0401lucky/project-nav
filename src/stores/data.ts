@@ -6,12 +6,11 @@
 
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { ApiError, UnauthorizedError, api, describeError } from '@/api/client'
+import { ApiError, api, describeError, sessionSignal } from '@/api/client'
 import type { BookmarkInput, BookmarkPatch, GroupInput } from '@/api/client'
 import { applyOrderWithin, moveToGroupEnd, placeUpdated } from '@/composables/drag'
 import { findDuplicateTitleKeys } from '@/composables/labels'
 import { useToast } from '@/composables/useToast'
-import { useAuthStore } from '@/stores/auth'
 import type { Bookmark, BootstrapResponse, Group } from '@/types'
 
 export interface GroupWithBookmarks {
@@ -85,6 +84,7 @@ export const useDataStore = defineStore('data', () => {
       toast.dismiss(entry.toastId)
     }
     pending.clear()
+    inflight.clear()
     groups.value = []
     bookmarks.value = []
     loaded.value = false
@@ -100,10 +100,10 @@ export const useDataStore = defineStore('data', () => {
     bookmarks.value = snap.bookmarks.filter((item) => !pending.has(item.id))
   }
 
-  /** 失败时统一收尾：回滚 + 提示 + 会话失效就整站退回登录屏 */
-  function handleFailure(error: unknown, snap: Snapshot): void {
+  /** 旧会话失效时 UI 已经清空，不能用旧快照回滚。 */
+  function handleFailure(error: unknown, snap: Snapshot, session: AbortSignal): void {
+    if (session.aborted) return
     restore(snap)
-    if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
     toast.error(describeError(error))
   }
 
@@ -114,18 +114,21 @@ export const useDataStore = defineStore('data', () => {
   // ---------------- 分组 ----------------
 
   async function createGroup(input: GroupInput): Promise<Group | null> {
+    const session = sessionSignal()
     const snap = snapshot()
     try {
       const created = await api.createGroup(input)
+      if (session.aborted) return null
       groups.value = [...groups.value, created]
       return created
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return null
     }
   }
 
   async function updateGroup(id: string, patch: Partial<GroupInput>): Promise<boolean> {
+    const session = sessionSignal()
     const snap = snapshot()
     const current = groups.value.find((group) => group.id === id)
     if (current === undefined) return false
@@ -142,18 +145,21 @@ export const useDataStore = defineStore('data', () => {
 
     try {
       const updated = await api.updateGroup(id, patch)
+      if (session.aborted) return false
       // 以服务端返回为准，避免本地推断和真实结果有偏差
       groups.value = groups.value.map((group) => (group.id === id ? updated : group))
       return true
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }
 
   async function removeGroup(id: string, moveTo?: string): Promise<boolean> {
+    const session = sessionSignal()
     // 待删除项可能在这个组里：先提交掉，免得撤销时组已经没了
     await flushPendingDeletes()
+    if (session.aborted) return false
     const snap = snapshot()
 
     // 乐观地先把组内书签迁到目标组末尾，再移除该组
@@ -170,14 +176,15 @@ export const useDataStore = defineStore('data', () => {
 
     try {
       await api.deleteGroup(id, moveTo)
-      return true
+      return !session.aborted
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }
 
   async function applyGroupOrder(ids: string[]): Promise<boolean> {
+    const session = sessionSignal()
     if (ids.length !== groups.value.length) return false
     const snap = snapshot()
 
@@ -189,9 +196,9 @@ export const useDataStore = defineStore('data', () => {
 
     try {
       await api.orderGroups(ids)
-      return true
+      return !session.aborted
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }
@@ -199,15 +206,17 @@ export const useDataStore = defineStore('data', () => {
   // ---------------- 书签 ----------------
 
   async function createBookmark(input: BookmarkInput): Promise<Bookmark | null> {
+    const session = sessionSignal()
     const snap = snapshot()
     try {
       const created = await api.createBookmark(input)
+      if (session.aborted) return null
       // 服务端把它追加在所属分组末尾，全局数组尾部插入能保持组内相对顺序
       bookmarks.value = [...bookmarks.value, created]
       if (typeof input.iconUrl === 'string') void waitForIcon(created.id)
       return created
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return null
     }
   }
@@ -222,11 +231,13 @@ export const useDataStore = defineStore('data', () => {
    * 隔 2s、4s、8s 各查一次，拿到就换上；都没拿到就保持首字色块，不打扰用户。
    */
   async function waitForIcon(id: string): Promise<void> {
+    const session = sessionSignal()
     for (const delay of [2000, 4000, 8000]) {
       await new Promise((resolve) => setTimeout(resolve, delay))
-      if (!bookmarks.value.some((item) => item.id === id)) return
+      if (session.aborted || !bookmarks.value.some((item) => item.id === id)) return
       try {
         const latest = await api.getBookmark(id)
+        if (session.aborted) return
         if (latest.hasIcon) {
           replaceBookmark(latest)
           return
@@ -239,13 +250,16 @@ export const useDataStore = defineStore('data', () => {
 
   /** 补抓之后整体刷新书签列表：成功的那些图标状态都变了 */
   async function reloadBookmarks(): Promise<void> {
+    const session = sessionSignal()
     // 不先提交的话，拉回来的列表里还有待删除项，它会重新出现在界面上
     await flushPendingDeletes()
+    if (session.aborted) return
     const payload = await api.bootstrap()
-    bookmarks.value = payload.bookmarks
+    if (!session.aborted) bookmarks.value = payload.bookmarks
   }
 
   async function updateBookmark(id: string, patch: BookmarkPatch): Promise<boolean> {
+    const session = sessionSignal()
     const snap = snapshot()
     const current = bookmarks.value.find((item) => item.id === id)
     if (current === undefined) return false
@@ -263,10 +277,11 @@ export const useDataStore = defineStore('data', () => {
 
     try {
       const updated = await api.updateBookmark(id, patch)
+      if (session.aborted) return false
       bookmarks.value = placeUpdated(bookmarks.value, updated)
       return true
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }
@@ -350,13 +365,14 @@ export const useDataStore = defineStore('data', () => {
 
   /** 不会 reject：失败在这里就地处理完 */
   async function submitDelete(entry: PendingDelete): Promise<void> {
+    const session = sessionSignal()
     try {
       await api.deleteBookmark(entry.bookmark.id)
     } catch (error) {
+      if (session.aborted) return
       // 404：服务端已经没有它了（比如被别处删掉），目的已经达到
       if (error instanceof ApiError && error.status === 404) return
       reinsert(entry)
-      if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
       toast.error(describeError(error))
     }
   }
@@ -374,24 +390,28 @@ export const useDataStore = defineStore('data', () => {
 
   /** 组内重排，以及把别组的书签移进来（ids 里含移入项） */
   async function applyBookmarkOrder(groupId: string, ids: string[]): Promise<boolean> {
+    const session = sessionSignal()
     await flushPendingDeletes()
+    if (session.aborted) return false
     const snap = snapshot()
     bookmarks.value = applyOrderWithin(bookmarks.value, groupId, ids)
 
     try {
       await api.orderBookmarks(groupId, ids)
-      return true
+      return !session.aborted
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }
 
   /** 批量移入目标分组末尾；先冲刷待删项避免与延迟撤销队列冲突 */
   async function batchMoveBookmarks(ids: string[], targetGroupId: string): Promise<boolean> {
+    const session = sessionSignal()
     const uniqueIds = [...new Set(ids)]
     if (uniqueIds.length === 0) return false
     await flushPendingDeletes()
+    if (session.aborted) return false
     const snap = snapshot()
 
     const idSet = new Set(uniqueIds)
@@ -407,6 +427,7 @@ export const useDataStore = defineStore('data', () => {
 
     try {
       const updated = await api.batchMoveBookmarks(uniqueIds, targetGroupId)
+      if (session.aborted) return false
       const updatedById = new Map(updated.map((item) => [item.id, item]))
       // 以服务端返回的 sortOrder 相对次序重新对齐移入项，避免刷新前后顺序跳变
       let synced = bookmarks.value
@@ -418,16 +439,18 @@ export const useDataStore = defineStore('data', () => {
       bookmarks.value = synced
       return true
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }
 
   /** 批量删除不走 5 秒延迟撤销，直接冲刷待删队列后乐观提交并支持失败完整回滚 */
   async function batchDeleteBookmarks(ids: string[]): Promise<boolean> {
+    const session = sessionSignal()
     const uniqueIds = [...new Set(ids)]
     if (uniqueIds.length === 0) return false
     await flushPendingDeletes()
+    if (session.aborted) return false
     const snap = snapshot()
 
     const idSet = new Set(uniqueIds)
@@ -435,9 +458,9 @@ export const useDataStore = defineStore('data', () => {
 
     try {
       await api.batchDeleteBookmarks(uniqueIds)
-      return true
+      return !session.aborted
     } catch (error) {
-      handleFailure(error, snap)
+      handleFailure(error, snap, session)
       return false
     }
   }

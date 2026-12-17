@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { UnauthorizedError, api } from '@/api/client'
+import { api, onSessionExpiry, sessionSignal } from '@/api/client'
 import BatchActionBar from '@/components/home/BatchActionBar.vue'
 import BookmarkGrid from '@/components/home/BookmarkGrid.vue'
 import SearchBox from '@/components/home/SearchBox.vue'
@@ -30,6 +30,7 @@ import { useSettingsStore } from '@/stores/settings'
 import type { Bookmark, Group, WallpaperOrientation } from '@/types'
 
 const auth = useAuthStore()
+const stopSessionExpiry = onSessionExpiry(auth.markUnauthorized)
 const data = useDataStore()
 const settings = useSettingsStore()
 const toast = useToast()
@@ -99,8 +100,9 @@ async function moveBookmark(bookmark: Bookmark, groupId: string): Promise<void> 
   // 先记下名字：请求期间分组可能被改名，提示以点下去时看到的为准
   const name = data.groups.find((group) => group.id === groupId)?.name
   if (name === undefined) return
+  const session = sessionSignal()
   const ok = await data.updateBookmark(bookmark.id, { groupId })
-  if (ok) toast.show(`已移到「${name}」`)
+  if (ok && !session.aborted) toast.show(`已移到「${name}」`)
 }
 
 provideHomeContext({ drag, actions })
@@ -222,65 +224,68 @@ watch(
 const booting = ref(true)
 const bootError = ref<string | null>(null)
 
-async function loadAll(): Promise<void> {
+async function loadAll(session: AbortSignal): Promise<boolean> {
+  if (session.aborted) return false
   const payload = await api.bootstrap()
+  if (session.aborted) return false
   data.applyBootstrap(payload)
   settings.applyBootstrap(payload)
+  return true
 }
 
 async function bootstrap(): Promise<void> {
+  const session = sessionSignal()
   try {
-    await loadAll()
+    if (!(await loadAll(session)) || session.aborted) return
     auth.markLoggedIn()
     bootError.value = null
     openPrefilledAdd()
-  } catch (thrown) {
-    if (thrown instanceof UnauthorizedError) {
-      auth.markUnauthorized()
-      data.reset()
-      settings.reset()
-      return
-    }
-    bootError.value = '无法连接到服务器，请确认服务已启动'
+  } catch {
+    if (!session.aborted) bootError.value = '无法连接到服务器，请确认服务已启动'
   }
 }
 
 /** 导入之后要把分组与书签重新拉一遍 */
 async function reload(): Promise<void> {
+  const session = sessionSignal()
   try {
     // 待删除项在服务端还在，不先提交的话拉回来它又会出现
     await data.flushPendingDeletes()
-    await loadAll()
-  } catch (thrown) {
-    if (thrown instanceof UnauthorizedError) auth.markUnauthorized()
-    else toast.error('刷新数据失败，请重试')
+    await loadAll(session)
+  } catch {
+    if (!session.aborted) toast.error('刷新数据失败，请重试')
   }
 }
 
 async function logout(): Promise<void> {
+  const session = sessionSignal()
   closePanel()
   selection.exit()
-  // 必须在会话失效之前提交，退出后删除请求会被 401 拒掉
+  // 主动退出前仍提交可撤销删除；掉线时清掉队列，不能跨会话重放。
   await data.flushPendingDeletes()
-  await auth.logout()
-  data.reset()
-  settings.reset()
+  if (!session.aborted) await auth.logout()
 }
 
-/**
- * login 会把 loggedIn 置为 true，组件随即被卸载，
- * 而 emit 排在重渲染的微任务之后，父组件收不到「登录成功」。
- * 盯住状态本身既绕开这个时序陷阱，也顺带覆盖「退出后重新登录」。
- */
 watch(
   () => auth.loggedIn,
-  async (loggedIn) => {
-    if (!loggedIn) {
-      selection.exit()
+  (loggedIn) => {
+    if (loggedIn) {
+      if (!data.loaded) void bootstrap()
       return
     }
-    if (!data.loaded) await bootstrap()
+
+    closePanel()
+    selection.exit()
+    drag.end()
+    clearSearch()
+    data.reset()
+    settings.reset()
+    toast.clear()
+    bootError.value = null
+    void settings.loadPublicManifest()
   },
+  // API 一判定会话失效就清空；不能等旧请求的 await 继续后再做。
+  { flush: 'sync' },
 )
 
 /** bookmarklet 跳过来时带的 #add?url=&title=，登录后自动开面板预填 */
@@ -320,6 +325,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopSessionExpiry()
   orientationQuery.removeEventListener('change', syncOrientation)
 })
 
@@ -336,7 +342,7 @@ const rootStyle = computed(() => ({ '--accent': settings.accent }))
     还被那层不透明的 scrim 挡掉点击。
     移到外面后 .app 整体位于壁纸之上，内部就不必逐处补 z-index。
   -->
-  <Wallpaper />
+  <Wallpaper :key="auth.loggedIn ? 'private' : 'public'" />
 
   <div class="app" :style="rootStyle" @dblclick="onAppDblClick">
     <template v-if="!booting">
@@ -391,7 +397,7 @@ const rootStyle = computed(() => ({ '--accent': settings.accent }))
       </template>
     </template>
 
-    <SlidePanel :open="panel !== null" :title="panelTitle" @close="closePanel">
+    <SlidePanel v-if="auth.loggedIn" :open="panel !== null" :title="panelTitle" @close="closePanel">
       <!-- key 让每次打开都拿到全新实例，表单里的初始值才会跟着换 -->
       <BookmarkForm
         v-if="panel === 'add-bookmark' || panel === 'edit-bookmark'"

@@ -43,12 +43,17 @@ function dismiss(id: number): void {
   items.value = items.value.filter((item) => item.id !== id)
 }
 
+function clear(): void {
+  items.value = []
+}
+
 export function useToast() {
   return {
     items: readonly(items),
     show,
     action,
     dismiss,
+    clear,
     error: (message: string) => show(message, 'error'),
   }
 }

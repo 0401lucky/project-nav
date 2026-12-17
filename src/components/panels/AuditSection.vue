@@ -1,17 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { UnauthorizedError, api, describeError } from '@/api/client'
+import { api, describeError, sessionSignal } from '@/api/client'
 import { useToast } from '@/composables/useToast'
-import { useAuthStore } from '@/stores/auth'
 import { useDataStore } from '@/stores/data'
 import type { DuplicateBookmarkItem, DuplicateGroup, LinkAuditItem } from '@/types'
 
 const data = useDataStore()
 const toast = useToast()
+const session = sessionSignal()
 
 function handleError(error: unknown): void {
-  if (error instanceof UnauthorizedError) useAuthStore().markUnauthorized()
-  toast.error(describeError(error))
+  if (!session.aborted) toast.error(describeError(error))
 }
 
 // ---------------- 重复 URL 扫描与清理 ----------------
@@ -48,6 +47,7 @@ async function scanDuplicates(): Promise<void> {
   scanningDup.value = true
   try {
     const res = await api.auditDuplicates()
+    if (session.aborted) return
     duplicateGroups.value = res.groups
     const nextKeep: Record<string, string> = {}
     for (const group of res.groups) {
@@ -97,7 +97,7 @@ async function cleanDuplicates(): Promise<void> {
   cleaningDup.value = true
   try {
     const ok = await data.batchDeleteBookmarks(ids)
-    if (!ok) return
+    if (!ok || session.aborted) return
     pruneDeletedBookmarks(new Set(ids))
     toast.show(`已清理 ${ids.length} 条重复书签`)
   } finally {
@@ -187,7 +187,7 @@ async function deleteBrokenItem(item: LinkAuditItem): Promise<void> {
   deletingId.value = item.id
   try {
     const ok = await data.batchDeleteBookmarks([item.id])
-    if (!ok) return
+    if (!ok || session.aborted) return
     pruneDeletedBookmarks(new Set([item.id]))
     toast.show(`已删除「${item.title}」`)
   } finally {

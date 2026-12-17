@@ -18,10 +18,48 @@ import type {
   Wallpaper,
 } from '@/types'
 
-export class UnauthorizedError extends Error {
+export class SessionEndedError extends Error {
   constructor() {
-    super('未登录')
-    this.name = 'UnauthorizedError'
+    super('登录已失效，请重新登录')
+    this.name = 'SessionEndedError'
+  }
+}
+
+// 会话切换后，不再接收前一会话的响应。各调用方也用同一个信号
+// 来区分「当前操作失败」和「旧状态已经清空，不应还原快照」。
+let sessionController = new AbortController()
+let expiryHandler: (() => void) | undefined
+
+export function sessionSignal(): AbortSignal {
+  return sessionController.signal
+}
+
+export function resetSessionRequests(): void {
+  const previous = sessionController
+  sessionController = new AbortController()
+  previous.abort()
+}
+
+export function onSessionExpiry(handler: () => void): () => void {
+  expiryHandler = handler
+  return () => {
+    if (expiryHandler === handler) expiryHandler = undefined
+  }
+}
+
+function assertSession(signal: AbortSignal): void {
+  if (signal.aborted) throw new SessionEndedError()
+}
+
+async function inSession<T>(run: (session: AbortSignal) => Promise<T>): Promise<T> {
+  const session = sessionSignal()
+  try {
+    const value = await run(session)
+    assertSession(session)
+    return value
+  } catch (error) {
+    assertSession(session)
+    throw error
   }
 }
 
@@ -53,29 +91,19 @@ async function request<T>(
   body?: unknown,
   options: RequestOptions = {},
 ): Promise<T> {
-  // FormData 交给运行时自己设 Content-Type，才能带上 multipart 边界
-  const isForm = body instanceof FormData
-  const response = await fetch(path, {
-    method,
-    headers: body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' },
-    body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
+  return inSession(async (session) => {
+    // FormData 交给运行时自己设 Content-Type，才能带上 multipart 边界
+    const isForm = body instanceof FormData
+    const response = await fetch(path, {
+      method,
+      headers: body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' },
+      body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
+      signal: session,
+    })
+    await ensureOk(response, session, options)
+    if (response.status === 204) return undefined as T
+    return (await response.json()) as T
   })
-
-  if (response.status === 401 && options.sessionExpiryOn401 !== false) {
-    throw new UnauthorizedError()
-  }
-
-  if (!response.ok) {
-    const payload = await readErrorBody(response)
-    throw new ApiError(
-      response.status,
-      payload?.error ?? `请求失败（${response.status}）`,
-      payload?.detail,
-    )
-  }
-
-  if (response.status === 204) return undefined as T
-  return (await response.json()) as T
 }
 
 async function readErrorBody(response: Response): Promise<ApiErrorBody | null> {
@@ -86,9 +114,16 @@ async function readErrorBody(response: Response): Promise<ApiErrorBody | null> {
   }
 }
 
-async function ensureOk(response: Response, options: RequestOptions = {}): Promise<void> {
+async function ensureOk(
+  response: Response,
+  session: AbortSignal,
+  options: RequestOptions = {},
+): Promise<void> {
+  // 即使底层传输无法取消，也不能把旧响应的 401 当成新会话掉线。
+  assertSession(session)
   if (response.status === 401 && options.sessionExpiryOn401 !== false) {
-    throw new UnauthorizedError()
+    expiryHandler?.()
+    throw new SessionEndedError()
   }
   if (!response.ok) {
     const payload = await readErrorBody(response)
@@ -108,23 +143,47 @@ function isAbortError(error: unknown): boolean {
  * 读取服务端推送的 NDJSON 流，统一走 401/ApiError 校验；
  * 收到外部 AbortSignal 中止时静默结束，不把主动停止当成异常。
  */
-async function streamNdjson<T>(
+function streamNdjson<T>(
   path: string,
   onEvent: (event: T) => void,
   signal?: AbortSignal,
+): Promise<void> {
+  return inSession(async (session) => {
+    if (signal === undefined) return readNdjson(path, onEvent, session, session)
+    if (signal.aborted) return
+
+    const combined = new AbortController()
+    const abort = () => combined.abort()
+    session.addEventListener('abort', abort)
+    signal.addEventListener('abort', abort)
+    try {
+      await readNdjson(path, onEvent, session, combined.signal)
+    } finally {
+      session.removeEventListener('abort', abort)
+      signal.removeEventListener('abort', abort)
+    }
+  })
+}
+
+async function readNdjson<T>(
+  path: string,
+  onEvent: (event: T) => void,
+  session: AbortSignal,
+  signal: AbortSignal,
 ): Promise<void> {
   let response: Response
   try {
     response = await fetch(path, { method: 'POST', signal })
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) return
+    if (signal.aborted || isAbortError(error)) return
     throw error
   }
 
   try {
-    await ensureOk(response)
+    if (signal.aborted) return
+    await ensureOk(response, session)
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) return
+    if (signal.aborted || isAbortError(error)) return
     throw error
   }
 
@@ -132,12 +191,12 @@ async function streamNdjson<T>(
     try {
       const text = await response.text()
       for (const line of text.split('\n')) {
-        if (signal?.aborted) return
+        if (signal.aborted) return
         const trimmed = line.trim()
         if (trimmed !== '') onEvent(JSON.parse(trimmed) as T)
       }
     } catch (error) {
-      if (signal?.aborted || isAbortError(error)) return
+      if (signal.aborted || isAbortError(error)) return
       throw error
     }
     return
@@ -151,7 +210,7 @@ async function streamNdjson<T>(
   const flushLines = (chunk: string) => {
     buffer += chunk
     let newlineIndex = buffer.indexOf('\n')
-    while (newlineIndex !== -1 && !signal?.aborted) {
+    while (newlineIndex !== -1 && !signal.aborted) {
       const line = buffer.slice(0, newlineIndex).trim()
       buffer = buffer.slice(newlineIndex + 1)
       if (line !== '') onEvent(JSON.parse(line) as T)
@@ -167,15 +226,15 @@ async function streamNdjson<T>(
         break
       }
       flushLines(decoder.decode(value, { stream: true }))
-      if (signal?.aborted) break
+      if (signal.aborted) break
     }
-    if (!signal?.aborted) {
+    if (!signal.aborted) {
       flushLines(decoder.decode())
       const tail = buffer.trim()
       if (tail !== '') onEvent(JSON.parse(tail) as T)
     }
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) return
+    if (signal.aborted || isAbortError(error)) return
     throw error
   } finally {
     if (!streamEnded) {
@@ -196,15 +255,18 @@ function filenameFromDisposition(header: string | null, fallback: string): strin
  * 先通过 fetch 校验 401/ok 再触发 Blob 下载，防止会话过期时把 401 JSON 误存成导出文件。
  */
 async function downloadExport(format: 'html' | 'json'): Promise<void> {
-  const response = await fetch(`/api/export/${format}`, { method: 'GET' })
-  await ensureOk(response)
+  const originSession = sessionSignal()
+  const { blob, filename } = await inSession(async (session) => {
+    const response = await fetch(`/api/export/${format}`, { method: 'GET', signal: session })
+    await ensureOk(response, session)
 
-  const stamp = new Date().toISOString().slice(0, 10)
-  const fallback =
-    format === 'html' ? `bookmarks-${stamp}.html` : `bookmarks-backup-${stamp}.json`
-  const filename = filenameFromDisposition(response.headers.get('content-disposition'), fallback)
-
-  const blob = await response.blob()
+    const stamp = new Date().toISOString().slice(0, 10)
+    const fallback =
+      format === 'html' ? `bookmarks-${stamp}.html` : `bookmarks-backup-${stamp}.json`
+    const filename = filenameFromDisposition(response.headers.get('content-disposition'), fallback)
+    return { blob: await response.blob(), filename }
+  })
+  assertSession(originSession)
   const objectUrl = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = objectUrl
@@ -221,7 +283,7 @@ async function downloadExport(format: 'html' | 'json'): Promise<void> {
 /** 把任意异常翻成给用户看的一句话。两个 store 共用，避免各写一份措辞不同的版本。 */
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) return error.detail ?? error.message
-  if (error instanceof UnauthorizedError) return '登录已失效，请重新登录'
+  if (error instanceof SessionEndedError) return error.message
   return '操作失败，请稍后再试'
 }
 
@@ -270,9 +332,13 @@ export const api = {
    * 失败静默忽略，绝不阻塞浏览也不弹错打扰用户。
    */
   recordVisit: (id: string): void => {
-    void fetch(`/api/bookmarks/${encodeURIComponent(id)}/visit`, {
-      method: 'POST',
-      keepalive: true,
+    void inSession(async (session) => {
+      const response = await fetch(`/api/bookmarks/${encodeURIComponent(id)}/visit`, {
+        method: 'POST',
+        keepalive: true,
+        signal: session,
+      })
+      if (response.status === 401) await ensureOk(response, session)
     }).catch(() => {})
   },
   refetchIcon: (id: string) =>

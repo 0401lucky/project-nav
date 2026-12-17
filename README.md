@@ -13,8 +13,14 @@
 ## 三步部署
 
 ```bash
-git clone <这个仓库> bookmark-nav && cd bookmark-nav
-cp .env.example .env      # 改掉 PASSWORD 和 SESSION_SECRET
+git clone https://github.com/0401lucky/project-nav.git bookmark-nav
+cd bookmark-nav
+cp .env.example .env
+```
+
+把 `.env` 里的 `PASSWORD` 和 `SESSION_SECRET` 换成自己的值，再启动：
+
+```bash
 docker compose up -d --build
 ```
 
@@ -40,13 +46,16 @@ docker compose up -d --build
 
 ## 备份与恢复
 
-**备份 `./data` 这一个目录就够了**，SQLite、图标缓存、上传的壁纸都在里面。
+**整站数据备份要保存完整的 `./data/` 目录**：SQLite、图标缓存和上传的壁纸都在里面。
+启动用的 `.env` 不在其中，请另行妥善保管。SQLite 使用 WAL，先停服务再打包：
 
 ```bash
+docker compose stop nav
 tar czf nav-backup-$(date +%F).tar.gz data/
+docker compose start nav
 ```
 
-恢复就是把 `data/` 放回去再启动。SQLite 开着 WAL，热备份建议先停容器。
+恢复时先停服务、保留原有数据，再把备份中的完整 `data/` 目录放回原位并启动。
 
 ## 添加书签的三种方式
 
@@ -54,30 +63,39 @@ tar czf nav-backup-$(date +%F).tar.gz data/
    描述和图标候选；抓不到也能手填保存。
 2. **收藏按钮**：设置 → 收藏按钮，把那个按钮拖到浏览器书签栏。之后在任意网页点它，
    就会跳回本站并预填当前页的网址与标题。
-3. **导入**：设置 → 导入，支持两种来源（见下）。
+3. **导入**：设置 → 导入与导出，支持浏览器书签 HTML 和旧站 JSON。
 
-### 导入说明
+### 导入与导出
 
 - **浏览器书签 HTML**：Chrome / Edge / Firefox 导出的 `.html`。最浅那一层文件夹变成
   分组，更深的文件夹合并进最近的顶层分组；`javascript:` 这类占位书签会跳过。
 - **旧站 JSON**：见下面的迁移步骤。
 - 两种导入都会**按网址去重**：库里已有的、以及同一次导入里重复的都会跳过。
   某个文件夹里的书签全被去重掉时，不会留下空分组。
+- **导出 HTML**：标准浏览器书签格式，可重新导入本站或浏览器。
+- **导出 JSON**：用于留档，包含分组、书签、搜索引擎和强调色，不包含令牌、登录凭据
+  或图片文件。本站不支持导回这份 JSON；恢复整站数据请用上面的 `./data/` 备份。
 
 ## 从旧站「极光导航」迁移
 
 1. **下线旧站之前**，浏览器访问一次旧站的 `/api/projects`，把返回的 JSON 存成文件。
    返回体是 `{"items": [...]}`，本站也接受只把数组截出来存的形式。
-2. 新站 设置 → 导入 → 「旧站导出的 JSON」→ 选那个文件。
+2. 新站 设置 → 导入与导出 → 「旧站导出的 JSON」→ 选那个文件。
 3. 映射关系：`category` → 分组名、`name` → 标题、`description` → 描述。
    旧站的点击计数、公开/私有、图标等字段按重构决定丢弃。
 
 ## 本地开发
 
+需要 Node.js 24 或更高版本。若还没准备 `.env`，从 `.env.example` 复制一份，填写
+`PASSWORD` 和 `SESSION_SECRET`，开发时保留 `PORT=3000`。
+
 ```bash
-npm install
-npm run dev            # 并行起 vite(5173) 与后端(3000)，/api /icons /wallpapers /add 走代理
+npm ci
+node --env-file=.env scripts/dev.mjs
 ```
+
+打开 `http://localhost:5173`，用 `.env` 中设置的密码登录。Vite 会把
+`/api`、`/icons`、`/wallpapers` 和 `/add` 代理到后端的 3000 端口。
 
 ```bash
 npm run typecheck      # 前后端两份 tsconfig
@@ -86,15 +104,38 @@ npm run build          # typecheck + vite build + esbuild 打包 server
 npm run build:wallpapers  # 从 assets/wallpapers-src 重新生成内置壁纸（需要源图）
 ```
 
-端到端测试跑在一个**已经起好**的实例上：
+### 端到端测试
+
+Playwright 不会自动启动服务，也会写入测试数据。另准备一份本地 `.env.local`（已被
+Git 忽略），例如：
+
+```dotenv
+PASSWORD=local-e2e-password
+SESSION_SECRET=local-e2e-only-session-secret-32-bytes
+PORT=3500
+DATA_DIR=/path/to/empty-test-data
+NAV_BASE_URL=http://127.0.0.1:3500
+NAV_PASSWORD=local-e2e-password
+```
+
+将 `DATA_DIR` 换成一个专用于测试的空目录，不要指向正式数据；`NAV_PASSWORD` 必须与
+`PASSWORD` 一致。请用未加载正式环境变量的终端，同名的环境变量会优先于文件配置。
+
+在第一个终端构建并启动生产产物：
 
 ```bash
 npm run build
-PASSWORD=... SESSION_SECRET=... PORT=3500 node server/index.ts &
-NAV_BASE_URL=http://127.0.0.1:3500 NAV_PASSWORD=... npx playwright test
+node --env-file=.env.local dist-server/index.js
 ```
 
-`NAV_BROWSER_CHANNEL=chrome` 可以改用系统 Chrome，省掉一次浏览器下载。
+另开一个终端，在仓库根目录运行：
+
+```bash
+npx playwright install chromium  # 首次使用 Playwright 自带的 Chromium 时运行
+node --env-file=.env.local ./node_modules/@playwright/test/cli.js test
+```
+
+也可以在 `.env.local` 中设置 `NAV_BROWSER_CHANNEL=chrome`，使用系统已装的 Chrome。
 
 ## 设计与取舍
 

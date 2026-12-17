@@ -2,7 +2,7 @@
 
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { ApiError, api } from '@/api/client'
+import { ApiError, api, resetSessionRequests, sessionSignal } from '@/api/client'
 
 export const useAuthStore = defineStore('auth', () => {
   const loggedIn = ref(false)
@@ -15,14 +15,17 @@ export const useAuthStore = defineStore('auth', () => {
   const canSubmit = computed(() => !pending.value)
 
   async function login(password: string): Promise<boolean> {
+    const session = sessionSignal()
     pending.value = true
     error.value = null
     locked.value = false
     try {
       await api.login(password)
-      loggedIn.value = true
+      if (session.aborted) return false
+      markLoggedIn()
       return true
     } catch (thrown) {
+      if (session.aborted) return false
       if (thrown instanceof ApiError) {
         locked.value = thrown.status === 429
         // 429 时服务端把"还需等多久"放在 detail 里，优先给用户看
@@ -37,24 +40,33 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout(): Promise<void> {
+    const session = sessionSignal()
     try {
       await api.logout()
+    } catch (thrown) {
+      if (!session.aborted) throw thrown
     } finally {
-      loggedIn.value = false
-      error.value = null
-      locked.value = false
+      if (!session.aborted) endSession(false)
     }
   }
 
-  /** 任何请求拿到 401 都调它，整站退回登录屏 */
-  function markUnauthorized(): void {
+  function endSession(expired: boolean): void {
+    resetSessionRequests()
+    error.value = expired ? '登录已失效，请重新登录' : null
+    locked.value = false
     loggedIn.value = false
   }
 
+  function markUnauthorized(): void {
+    // 初访没有 Cookie，不算登录时效提示；只有已进入首页的会话才提示过期。
+    endSession(loggedIn.value)
+  }
+
   function markLoggedIn(): void {
-    loggedIn.value = true
+    if (!loggedIn.value) resetSessionRequests()
     error.value = null
     locked.value = false
+    loggedIn.value = true
   }
 
   return { loggedIn, pending, error, locked, canSubmit, login, logout, markUnauthorized, markLoggedIn }
