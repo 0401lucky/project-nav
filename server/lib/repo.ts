@@ -12,7 +12,8 @@ import { readSettings } from './settings-store.ts'
 /** 全站统一排序：sort_order 为主，created_at 兜底避免并列时顺序抖动 */
 const GROUP_ORDER = 'ORDER BY sort_order ASC, created_at ASC'
 const BOOKMARK_ORDER = 'ORDER BY sort_order ASC, created_at ASC'
-const WALLPAPER_ORDER = 'ORDER BY created_at ASC, id ASC'
+// 登录屏和删除当前壁纸时会回落到首张。更换整批内置图后，旧上传也不应排在它们前面。
+const WALLPAPER_ORDER = 'ORDER BY builtin DESC, created_at ASC, id ASC'
 
 function requireRow<T>(row: T | undefined, what: string): T {
   if (row === undefined) throw new Error(`${what}写入后读不回来`)

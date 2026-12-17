@@ -209,7 +209,14 @@ const lqipStyle = computed(() => {
 
 <template>
   <div class="wallpaper">
-    <div v-if="showLqip" class="wallpaper__lqip" :style="lqipStyle" aria-hidden="true" />
+    <div
+      v-if="showLqip"
+      class="wallpaper__lqip"
+      :class="{ 'is-builtin': base?.builtin }"
+      :data-theme="base?.pairId"
+      :style="lqipStyle"
+      aria-hidden="true"
+    />
 
     <!-- 旧壁纸层：在切换期间垫底，待新层完全淡入后卸载 -->
     <picture
@@ -235,6 +242,8 @@ const lqipStyle = computed(() => {
       <source type="image/webp" :srcset="srcsetOf(previousLayer.base, 'webp')" sizes="100vw" />
       <img
         class="wallpaper__prev-img"
+        :class="{ 'is-builtin': previousLayer.base.builtin }"
+        :data-theme="previousLayer.base.pairId"
         :src="fallbackSrcOf(previousLayer.base)"
         alt=""
         decoding="sync"
@@ -268,7 +277,8 @@ const lqipStyle = computed(() => {
       <img
         ref="currentImg"
         class="wallpaper__img"
-        :class="{ 'is-loaded': loaded }"
+        :class="{ 'is-loaded': loaded, 'is-builtin': currentLayer.base.builtin }"
+        :data-theme="currentLayer.base.pairId"
         :src="fallbackSrcOf(currentLayer.base)"
         alt=""
         decoding="async"
@@ -301,12 +311,58 @@ const lqipStyle = computed(() => {
   object-fit: cover;
 }
 
+.wallpaper__img,
+.wallpaper__prev-img {
+  object-position: var(--wallpaper-focus, center);
+}
+
 /* 32px 的低清图直接拉伸，再用 blur 抹掉像素块 */
 .wallpaper__lqip {
-  background-position: center;
+  background-position: var(--wallpaper-focus, center);
   background-size: cover;
   filter: blur(20px);
   transform: scale(1.1);
+}
+
+/* 横版人物在右上方。窄窗保留右侧面部，超宽屏从下方裁切；上传图仍居中。 */
+@media (orientation: landscape) {
+  .is-builtin {
+    --wallpaper-focus: 60% top;
+  }
+
+  /* 冷眼训练场的坐姿人物靠右，横向裁切从留白一侧开始。 */
+  [data-theme="nav-06-attitude"] {
+    --wallpaper-focus: right top;
+  }
+}
+
+@media (orientation: portrait) {
+  /* 窄手机屏横向裁切时，优先保留右侧抬起的手臂。 */
+  [data-theme="nav-06-attitude"] {
+    --wallpaper-focus: 90% 12%;
+  }
+}
+
+/* 近方窗口横向裁切更多。两组新图靠右，用同一焦点对齐低清图和两层大图。 */
+@media (orientation: landscape) and (max-aspect-ratio: 4 / 3) {
+  [data-theme="nav-04-gym"] {
+    --wallpaper-focus: 94% top;
+  }
+
+  [data-theme="nav-05-coast"] {
+    --wallpaper-focus: 82% top;
+  }
+}
+
+/* 近方竖屏会裁掉较多上下留白，优先保住人的发梢和腹部。 */
+@media (orientation: portrait) and (min-aspect-ratio: 3 / 4) {
+  [data-theme="nav-04-gym"] {
+    --wallpaper-focus: center 13%;
+  }
+
+  [data-theme="nav-05-coast"] {
+    --wallpaper-focus: center 28%;
+  }
 }
 
 .wallpaper__img {

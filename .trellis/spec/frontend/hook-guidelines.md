@@ -104,9 +104,10 @@ const meta = await api.meta(target)
 `api/client.ts` 是唯一 HTTP 出口，理由是集中处理三件事：错误形状、204 空响应、401。
 绕过它自己 `fetch` 就会漏掉 401 → 退回登录屏的逻辑。
 
-**唯一例外**是 `settings.loadPublicManifest()`：它 `fetch('/wallpapers/manifest.json')`，
+**唯一例外**是 `settings.loadPublicManifest()`：它请求 `/wallpapers/manifest.json?v=版本号`，
 因为登录屏也需要背景，而 `/api/bootstrap` 需要鉴权（prd 要求未登录访问任何 API 都被拒绝）。
 这个文件是构建产物里的公开静态文件，不含敏感信息。新增类似需求前先确认这个前提成立。
+壁纸目录缓存一周。内置主题变动时同步更新清单的版本参数；新增或换图使用新 id，未变的主题保留原 id 和文件。
 
 ### 异步竞态要自己守
 

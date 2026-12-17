@@ -53,6 +53,18 @@ function isCurrent(wallpaper: Wallpaper): boolean {
   return current.id === wallpaper.id || (wallpaper.pairId !== null && wallpaper.pairId === current.pairId)
 }
 
+function tileTitle(wallpaper: Wallpaper): string {
+  if (!wallpaper.builtin) return '我上传的'
+  return wallpaper.pairId === 'nav-06-attitude' ? '冷眼训练场' : '内置壁纸'
+}
+
+function tileLabel(wallpaper: Wallpaper): string {
+  if (!wallpaper.builtin) return '选择我上传的壁纸'
+  return wallpaper.pairId === 'nav-06-attitude'
+    ? `选择内置壁纸 ${tileTitle(wallpaper)}`
+    : `选择内置壁纸 ${wallpaper.pairId}`
+}
+
 async function onPickFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -71,11 +83,18 @@ async function onPickFile(event: Event): Promise<void> {
           class="tile"
           :class="{ 'is-current': isCurrent(tile) }"
           type="button"
-          :title="tile.builtin ? '内置壁纸' : '我上传的'"
-          :aria-label="tile.builtin ? `选择内置壁纸 ${tile.pairId}` : '选择我上传的壁纸'"
+          :title="tileTitle(tile)"
+          :aria-label="tileLabel(tile)"
           @click="settings.selectWallpaper(tile.id)"
         >
-          <img :src="thumbSrc(tile)" alt="" loading="lazy" decoding="async" />
+          <img
+            :class="{ 'tile__portrait': tile.builtin && tile.orientation === 'portrait' }"
+            :data-theme="tile.pairId"
+            :src="thumbSrc(tile)"
+            alt=""
+            loading="lazy"
+            decoding="async"
+          />
           <span v-if="!tile.builtin" class="tile__badge" aria-hidden="true">自定义</span>
         </button>
 
@@ -140,6 +159,25 @@ async function onPickFile(event: Event): Promise<void> {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* 竖图放进横向缩略格时，居中会裁掉人脸。 */
+.tile__portrait {
+  object-position: center 20%;
+}
+
+/* 铁馆竖版是近景，发梢比其他主题更靠上。 */
+.tile__portrait[data-theme="nav-04-gym"] {
+  object-position: center 8%;
+}
+
+/* 冷眼训练场横图靠右，竖图缩略时保留脸和抬起的手。 */
+.tile img[data-theme="nav-06-attitude"] {
+  object-position: right center;
+}
+
+.tile img.tile__portrait[data-theme="nav-06-attitude"] {
+  object-position: center 8%;
 }
 
 .tile:hover {
