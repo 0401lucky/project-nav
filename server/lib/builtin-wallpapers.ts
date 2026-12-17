@@ -8,6 +8,7 @@ import type { WallpaperOrientation } from '../../shared/types.ts'
 import type { Db } from '../types.ts'
 import { BUILTIN_WALLPAPER_DIRS } from './paths.ts'
 import { execute } from './query.ts'
+import { findWallpaperRow } from './repo.ts'
 import { readSettings, writeSetting } from './settings-store.ts'
 
 export interface WallpaperManifestEntry {
@@ -89,9 +90,10 @@ export function syncBuiltinWallpapers(db: Db, manifest: WallpaperManifest | null
     )
   }
 
-  // 还没选过壁纸时默认用第一张，避免首屏没有背景
-  if (readSettings(db).wallpaper === '' && ids.length > 0) {
-    writeSetting(db, 'wallpaper', ids[0] as string)
+  // 更新清单可能移除原选择。查同步后的整张表，不能把清单之外的用户上传当成失效。
+  const selected = readSettings(db).wallpaper
+  if (typeof selected !== 'string' || findWallpaperRow(db, selected) === undefined) {
+    writeSetting(db, 'wallpaper', ids[0] ?? '')
   }
 
   return ids.length

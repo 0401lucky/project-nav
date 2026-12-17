@@ -72,7 +72,8 @@ export const useSettingsStore = defineStore('settings', () => {
   async function loadPublicManifest(): Promise<void> {
     if (wallpapers.value.length > 0) return
     try {
-      const response = await fetch('/wallpapers/manifest.json')
+      // 壁纸目录缓存一周，内置主题变动时更新清单版本，避免登录屏沿用旧列表。
+      const response = await fetch('/wallpapers/manifest.json?v=portraits-3')
       if (!response.ok) return
       const manifest = (await response.json()) as { wallpapers?: unknown }
       if (!Array.isArray(manifest.wallpapers)) return

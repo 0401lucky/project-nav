@@ -2,144 +2,108 @@
   "version": 1,
   "wallpapers": [
     {
-      "id": "w-01-landscape",
+      "id": "nav-01-sport-landscape",
       "orientation": "landscape",
-      "pairId": "w-01",
+      "pairId": "nav-01-sport",
       "widths": [
         1672,
         836
       ]
     },
     {
-      "id": "w-01-portrait",
+      "id": "nav-01-sport-portrait",
       "orientation": "portrait",
-      "pairId": "w-01",
+      "pairId": "nav-01-sport",
       "widths": [
         941,
         471
       ]
     },
     {
-      "id": "w-02-landscape",
+      "id": "nav-02-noir-landscape",
       "orientation": "landscape",
-      "pairId": "w-02",
+      "pairId": "nav-02-noir",
       "widths": [
         1672,
         836
       ]
     },
     {
-      "id": "w-02-portrait",
+      "id": "nav-02-noir-portrait",
       "orientation": "portrait",
-      "pairId": "w-02",
-      "widths": [
-        940,
-        470
-      ]
-    },
-    {
-      "id": "w-03-landscape",
-      "orientation": "landscape",
-      "pairId": "w-03",
-      "widths": [
-        1672,
-        836
-      ]
-    },
-    {
-      "id": "w-03-portrait",
-      "orientation": "portrait",
-      "pairId": "w-03",
-      "widths": [
-        940,
-        470
-      ]
-    },
-    {
-      "id": "w-04-landscape",
-      "orientation": "landscape",
-      "pairId": "w-04",
-      "widths": [
-        1672,
-        836
-      ]
-    },
-    {
-      "id": "w-04-portrait",
-      "orientation": "portrait",
-      "pairId": "w-04",
+      "pairId": "nav-02-noir",
       "widths": [
         941,
         471
       ]
     },
     {
-      "id": "w-05-landscape",
-      "pairId": "w-05",
+      "id": "nav-03-cafe-landscape",
       "orientation": "landscape",
+      "pairId": "nav-03-cafe",
       "widths": [
         1672,
         836
       ]
     },
     {
-      "id": "w-05-portrait",
-      "pairId": "w-05",
+      "id": "nav-03-cafe-portrait",
       "orientation": "portrait",
-      "widths": [
-        940,
-        470
-      ]
-    },
-    {
-      "id": "w-06-landscape",
-      "pairId": "w-06",
-      "orientation": "landscape",
-      "widths": [
-        1672,
-        836
-      ]
-    },
-    {
-      "id": "w-06-portrait",
-      "pairId": "w-06",
-      "orientation": "portrait",
+      "pairId": "nav-03-cafe",
       "widths": [
         941,
         471
       ]
     },
     {
-      "id": "w-07-landscape",
-      "pairId": "w-07",
+      "id": "nav-04-gym-landscape",
       "orientation": "landscape",
+      "pairId": "nav-04-gym",
       "widths": [
         1672,
         836
       ]
     },
     {
-      "id": "w-07-portrait",
-      "pairId": "w-07",
+      "id": "nav-04-gym-portrait",
       "orientation": "portrait",
+      "pairId": "nav-04-gym",
       "widths": [
-        940,
-        470
+        981,
+        491
       ]
     },
     {
-      "id": "w-08-landscape",
-      "pairId": "w-08",
+      "id": "nav-05-coast-landscape",
       "orientation": "landscape",
+      "pairId": "nav-05-coast",
       "widths": [
         1672,
         836
       ]
     },
     {
-      "id": "w-08-portrait",
-      "pairId": "w-08",
+      "id": "nav-05-coast-portrait",
       "orientation": "portrait",
+      "pairId": "nav-05-coast",
+      "widths": [
+        941,
+        471
+      ]
+    },
+    {
+      "id": "nav-06-attitude-landscape",
+      "orientation": "landscape",
+      "pairId": "nav-06-attitude",
+      "widths": [
+        1672,
+        836
+      ]
+    },
+    {
+      "id": "nav-06-attitude-portrait",
+      "orientation": "portrait",
+      "pairId": "nav-06-attitude",
       "widths": [
         941,
         471
